@@ -1,0 +1,16 @@
+# 运行产物
+outputs/
+data/training_data/
+data/board_samples/
+data/board_real/
+*_debug.png
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# 日志（训练日志不入库）
+*.log

@@ -1,0 +1,4 @@
+# 部署/推理依赖（demo.py 只需要这些，纯 CPU）
+numpy>=1.24
+opencv-python>=4.8
+onnxruntime>=1.16

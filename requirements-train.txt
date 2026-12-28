@@ -1,0 +1,6 @@
+# 复现训练额外依赖（含 requirements.txt）
+-r requirements.txt
+torch>=2.0
+onnx>=1.14
+Pillow>=9
+matplotlib>=3.6

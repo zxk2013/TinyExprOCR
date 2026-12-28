@@ -1,0 +1,65 @@
+{
+  "seed": 20261227,
+  "epochs": 8,
+  "synth_rows": 4000,
+  "real_train_rows": 52,
+  "real_holdout_rows": 12,
+  "params": 310097,
+  "select_score": 0.271,
+  "onnx_vs_torch_max_diff": 1.0728836059570312e-06,
+  "real_holdout": {
+    "line_full": 0.0,
+    "n": "0/12",
+    "char": 0.1417
+  },
+  "unseen_font_synth": {
+    "line_full": 0.6775,
+    "n": "271/400",
+    "char": 0.9651
+  },
+  "length_buckets_synth": {
+    "11-15": {
+      "line_full": 0.6988,
+      "n": "58/83",
+      "char": 0.9757
+    },
+    "16+": {
+      "line_full": 0.2872,
+      "n": "27/94",
+      "char": 0.9375
+    },
+    "3-6": {
+      "line_full": 0.8454,
+      "n": "82/97",
+      "char": 0.9852
+    },
+    "7-10": {
+      "line_full": 0.8254,
+      "n": "104/126",
+      "char": 0.9919
+    }
+  },
+  "length_buckets_all": {
+    "11-15": {
+      "line_full": 0.6988,
+      "n": "58/83",
+      "char": 0.9757
+    },
+    "16+": {
+      "line_full": 0.2872,
+      "n": "27/94",
+      "char": 0.9375
+    },
+    "3-6": {
+      "line_full": 0.8454,
+      "n": "82/97",
+      "char": 0.9852
+    },
+    "7-10": {
+      "line_full": 0.7536,
+      "n": "104/138",
+      "char": 0.9091
+    }
+  },
+  "seconds": 832.0
+}

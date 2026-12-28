@@ -1,0 +1,162 @@
+{
+  "model": "CharCNN",
+  "input": "1×32×32 灰度，墨迹=1.0，背景=0.0",
+  "img_size": 32,
+  "num_classes": 16,
+  "classes": [
+    "0",
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+    "+",
+    "-",
+    "×",
+    "÷",
+    "=",
+    "."
+  ],
+  "weight_pt": "model.pt",
+  "weight_full_pt": "model_full.pt",
+  "weight_onnx": "model.onnx",
+  "inference": "onnxruntime CPUExecutionProvider（demo.py 默认）",
+  "preprocess": "preprocess.py: ink_mask -> segment -> make_canvas",
+  "val_acc": 0.9795992714025501,
+  "params": 168159,
+  "finetuned_on_real_handwriting": true,
+  "real_handwriting_val_acc": 0.9732,
+  "training_data": "合成字体(16类) + 人工精裁手写单字符 + 未分割整行图行内弱切分辅助 + 人工小数点 + 10x2 精确框切片(带主图索引)",
+  "line_aux": {
+    "enabled": true,
+    "weak_crops": 1264,
+    "note": "人工.zip 未分割整行图按已知 8 字符行结构弱切分，1 倍混入训练，提供行内分布辅助"
+  },
+  "segment": "ROI 墨迹外接框 + 投影分行分列(行0.08/列0.01) + 主笔画连通域y中心二次分行 + 极小列段基线校验 + 多部件合并(扁部件阈0.4*bh) + 投影谷切粘连 + 过切框合并后处理",
+  "dot_class": {
+    "label": ".",
+    "real_samples": 16,
+    "line_form_crops": 9322,
+    "note": "逗号.zip 的 16 张人工小数点样本 + 合成字体/手绘点 + 含小数点整行算式经正式 segment 切出的真实形态样本；输出层由 15 类增量扩展"
+  },
+  "finetune_select_score": 0.9732,
+  "dot_e2e_line_acc": 1.0,
+  "version": "0.11",
+  "dataset_10x2": {
+    "enabled": true,
+    "images": 32,
+    "indexed_crops": 640,
+    "train_crops": 520,
+    "holdout_crops": 120,
+    "note": "10x2.zip：32 张主图文件名即两行真值，index.jsonl 给出 640 个精确框切片；按 source 分组划分，点类/减号类分层过采样，留出准确率进入选模分数"
+  },
+  "segment_calibration": {
+    "row_threshold": 0.08,
+    "col_threshold": 0.01,
+    "gt_box_cover_before": 0.3125,
+    "gt_box_cover_after": 0.5016,
+    "main_line_char_acc_before": 0.5656,
+    "main_line_char_acc_after": 0.8125,
+    "avg_cuts_before": 22.2,
+    "avg_cuts_after": 23.7,
+    "guard": "15 示例 15/15、48 变体 48/48 零回退",
+    "note": "10x2 index.jsonl 的 640 个精确框作为标尺；网格搜索投影阈值 + 按 GT 框宽分布校准的过切合并后处理；参数由 32 张主图择优，存在对该域过拟合风险"
+  },
+  "overcut_merge": {
+    "enabled": true,
+    "narrow_width_px": 32.0,
+    "merged_max_width_px": 58.0,
+    "trigger_cells_per_line": 7,
+    "rationale": "画板域 GT 框宽中位 58px（10x2 域 72px）；由 898 张画板域样本 + 真实截图护栏择优",
+    "effect": {
+      "overcut_3446_to": 3016,
+      "avg_cuts_16_36_to": 15.82
+    }
+  },
+  "seq_branch_experiment": {
+    "status": "并行验证未采用",
+    "files": [
+      "seq_model.py",
+      "train_seq.py",
+      "eval_seq.py",
+      "model_seq.pt",
+      "model_seq.onnx",
+      "seq_report.json"
+    ],
+    "real_32_char_acc": 0.3484,
+    "real_32_line_full": "0/32",
+    "guard": "15 示例 13/15、48 变体 39/48 有回退",
+    "note": "行级 CTC (310,097 参数) 在合成行上学得不错，但 52 条真实行不足以迁移到 10x2 手写域，不替换主线"
+  },
+  "name": "TinyExpr",
+  "board_domain": {
+    "enabled": true,
+    "version": "0.11",
+    "gen_script": "board_gen.py",
+    "eval_script": "eval_board.py",
+    "zip": "board_samples.zip",
+    "images": 898,
+    "exact_crops": 11752,
+    "linked_crops": 8870,
+    "train_pool": 20622,
+    "train": 16340,
+    "holdout": 4282,
+    "train_images": 718,
+    "holdout_images": 180,
+    "scenarios": [
+      "single",
+      "wide_gap",
+      "tight_gap",
+      "zero_gap",
+      "overlap",
+      "three_lines"
+    ],
+    "guard_images": 7,
+    "guard_certain": 6,
+    "select_score": "0.30手写 + 0.15点类 + 0.25 10x2留出 + 0.30画板留出",
+    "real_screenshots": "board_real/（7 张用户提供截图裁切，其中 6 张计入硬指标）"
+  },
+  "extra_split": {
+    "enabled": true,
+    "params": {
+      "main_h": 0.45,
+      "tall_ratio": 1.35,
+      "gap_ratio": 0.45,
+      "min_cc": 2,
+      "min_per_cluster": 1
+    },
+    "note": "水平投影无谷时，用主笔画连通域 y 中心把叠在一起的两行分开；只保留高度>=0.45*行带高的连通域，避免 ÷圆点/=/小数点误触发"
+  },
+  "board_eval": {
+    "image_full": "52/898",
+    "line_full": "237/1679",
+    "line_count_acc": 0.8062,
+    "char_acc": 0.8368,
+    "gt_cover": 0.7548,
+    "over": 3016,
+    "under": 561,
+    "baseline_char_acc": 0.6741,
+    "note": "同脚本、同口径对比加入画板域之前的权重与分割"
+  },
+  "decimal_fix": {
+    "enabled": true,
+    "module": "demo.eval_expr",
+    "note": "数字字面量包装成 decimal.Decimal 后求值，避免 0.1+0.2 显示 0.30000000000000004；guidemo.py 共用"
+  },
+  "icon": {
+    "svg": "TinyExpr.svg",
+    "png": "TinyExpr.png",
+    "png_800": "TinyExpr_800.png",
+    "source": "用户提供的 two-color-wave 双色波浪 + 十字坐标轴",
+    "gen_script": "icon_from_png.py",
+    "note": "PNG 描摹成矢量 SVG（Catmull-Rom 平滑青色波浪轮廓 + 圆角轴线重建），guidemo.py 顶栏与 favicon 已接入"
+  },
+  "negative_results": {
+    "guard": "calib_guard.py：35 组保守框尺度守卫，无一组能在真实截图 certain 6 张上提升且不回退大样本；任何阈值都会误杀正常框，未写入主线",
+    "extra_finetune": "再跑一轮 finetune.py（选模 0.9727 < 0.9732）：大样本图全对 0.0579→0.0546、字符 0.8368→0.8359，10x2 0.8406→0.8422，真实截图仍 4/6；按择优恢复原权重"
+  }
+}

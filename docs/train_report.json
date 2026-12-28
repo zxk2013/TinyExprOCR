@@ -1,0 +1,339 @@
+{
+  "seed": 42,
+  "epochs": 12,
+  "samples_per_class": 2200,
+  "train_samples": 33000,
+  "val_samples": 5490,
+  "fonts_total": 260,
+  "fonts_train": 205,
+  "fonts_val": 55,
+  "params": 168159,
+  "best_val_acc": 0.9796,
+  "per_class_val_acc": {
+    "0": 0.9781,
+    "1": 0.9372,
+    "2": 0.9836,
+    "3": 0.9945,
+    "4": 0.9891,
+    "5": 0.9836,
+    "6": 0.9809,
+    "7": 0.9727,
+    "8": 0.9891,
+    "9": 0.9809,
+    "+": 0.9809,
+    "-": 0.9891,
+    "×": 0.9836,
+    "÷": 0.9754,
+    "=": 0.9754
+  },
+  "curve": [
+    {
+      "epoch": 1,
+      "loss": 0.7457,
+      "val_acc": 0.9601
+    },
+    {
+      "epoch": 2,
+      "loss": 0.4957,
+      "val_acc": 0.967
+    },
+    {
+      "epoch": 3,
+      "loss": 0.4594,
+      "val_acc": 0.9721
+    },
+    {
+      "epoch": 4,
+      "loss": 0.4383,
+      "val_acc": 0.949
+    },
+    {
+      "epoch": 5,
+      "loss": 0.4245,
+      "val_acc": 0.9749
+    },
+    {
+      "epoch": 6,
+      "loss": 0.4143,
+      "val_acc": 0.9772
+    },
+    {
+      "epoch": 7,
+      "loss": 0.4043,
+      "val_acc": 0.9734
+    },
+    {
+      "epoch": 8,
+      "loss": 0.3971,
+      "val_acc": 0.9792
+    },
+    {
+      "epoch": 9,
+      "loss": 0.3913,
+      "val_acc": 0.9778
+    },
+    {
+      "epoch": 10,
+      "loss": 0.385,
+      "val_acc": 0.9781
+    },
+    {
+      "epoch": 11,
+      "loss": 0.3821,
+      "val_acc": 0.9796
+    },
+    {
+      "epoch": 12,
+      "loss": 0.3794,
+      "val_acc": 0.9794
+    }
+  ],
+  "onnx_vs_torch_max_diff": 1.9073486328125e-06,
+  "end2end_line_acc": 1.0,
+  "end2end": [
+    {
+      "file": "00_12p34e46.png",
+      "truth": "12+34=46",
+      "pred": "12+34=46",
+      "avg_conf": 0.9709,
+      "match": true
+    },
+    {
+      "file": "01_7x8e56.png",
+      "truth": "7×8=56",
+      "pred": "7×8=56",
+      "avg_conf": 0.9504,
+      "match": true
+    },
+    {
+      "file": "02_9m3e6.png",
+      "truth": "9-3=6",
+      "pred": "9-3=6",
+      "avg_conf": 0.9292,
+      "match": true
+    },
+    {
+      "file": "03_84d4e21.png",
+      "truth": "84÷4=21",
+      "pred": "84÷4=21",
+      "avg_conf": 0.9207,
+      "match": true
+    },
+    {
+      "file": "04_1p2x3e7.png",
+      "truth": "1+2×3=7",
+      "pred": "1+2×3=7",
+      "avg_conf": 0.9655,
+      "match": true
+    },
+    {
+      "file": "05_305m27e278.png",
+      "truth": "305-27=278",
+      "pred": "305-27=278",
+      "avg_conf": 0.9569,
+      "match": true
+    },
+    {
+      "file": "06_6d2p5e8.png",
+      "truth": "6÷2+5=8",
+      "pred": "6÷2+5=8",
+      "avg_conf": 0.965,
+      "match": true
+    },
+    {
+      "file": "07_45p67e.png",
+      "truth": "45+67=",
+      "pred": "45+67=",
+      "avg_conf": 0.9689,
+      "match": true
+    },
+    {
+      "file": "08_9x9e81.png",
+      "truth": "9×9=81",
+      "pred": "9×9=81",
+      "avg_conf": 0.971,
+      "match": true
+    },
+    {
+      "file": "09_10d5m1e1.png",
+      "truth": "10÷5-1=1",
+      "pred": "10÷5-1=1",
+      "avg_conf": 0.9557,
+      "match": true
+    },
+    {
+      "file": "10_3p4m5x2.png",
+      "truth": "3+4-5×2",
+      "pred": "3+4-5×2",
+      "avg_conf": 0.9592,
+      "match": true
+    },
+    {
+      "file": "11_2026e2026.png",
+      "truth": "2026=2026",
+      "pred": "2026=2026",
+      "avg_conf": 0.9631,
+      "match": true
+    },
+    {
+      "file": "12_1dot5p2dot5e4.png",
+      "truth": "1.5+2.5=4",
+      "pred": "1.5+2.5=4",
+      "avg_conf": 0.955,
+      "match": true
+    },
+    {
+      "file": "13_3dot14x2e6dot28.png",
+      "truth": "3.14×2=6.28",
+      "pred": "3.14×2=6.28",
+      "avg_conf": 0.957,
+      "match": true
+    },
+    {
+      "file": "14_0dot5d2e0dot25.png",
+      "truth": "0.5÷2=0.25",
+      "pred": "0.5÷2=0.25",
+      "avg_conf": 0.9656,
+      "match": true
+    }
+  ],
+  "train_seconds": 421.7,
+  "finetune": {
+    "note": "16 类版：输出层由 15 类增量扩展到 16（新增小数点 .），合成+精裁+行内辅助+真实点+整行点形态辅助混合微调",
+    "classes": "0123456789+-×÷=.",
+    "num_classes": 16,
+    "dot_class": {
+      "label": ".",
+      "real_samples": 16,
+      "line_form_crops": 9244,
+      "real_dot_16": "16/16",
+      "dot_line_full": "48/48",
+      "dot_line_acc": 1.0,
+      "dot_char_recall": "31/32",
+      "syn_dot_acc": 0.9317
+    },
+    "line_aux_enabled": true,
+    "line_aux_weak_crops": 1264,
+    "handwriting_group_holdout": 0.9825,
+    "unseen_font_syn_acc": 0.9648,
+    "unseen_font_per_class": {
+      "0": 0.9727,
+      "1": 0.9536,
+      "2": 0.9781,
+      "3": 0.9918,
+      "4": 0.9617,
+      "5": 0.9809,
+      "6": 0.9699,
+      "7": 0.9426,
+      "8": 0.9863,
+      "9": 0.9727,
+      "+": 0.9645,
+      "-": 0.9126,
+      "×": 0.9754,
+      "÷": 0.9645,
+      "=": 0.9781,
+      ".": 0.9317
+    },
+    "samples15": "15/15",
+    "variants48": "48/48",
+    "human_normal": {
+      "images": 107,
+      "line": 0.2523,
+      "split8": 0.3178,
+      "char": 0.5479,
+      "false_dots": 37
+    },
+    "human_inverted": {
+      "images": 107,
+      "line": 0.2617,
+      "split8": 0.3178,
+      "char": 0.5491,
+      "false_dots": 36
+    },
+    "bug_image": "4+3",
+    "onnx_vs_torch_max_diff": 2.384185791015625e-06,
+    "version": "0.11",
+    "dataset_10x2": {
+      "images": 32,
+      "indexed_crops": 640,
+      "train_crops": 520,
+      "holdout_crops": 120,
+      "select_score": 0.9732,
+      "note": "精确框切片按主图分组划分，点类/减号类分层过采样混入微调"
+    },
+    "select_score": 0.981,
+    "iterations": 6,
+    "selected": "0.11 画板域大样本重训（选模综合 0.9732）；第 6 轮继续微调未超过，已恢复",
+    "eval_v001": {
+      "gt_crops_acc": 0.9969,
+      "gt_crops_acc_before": 0.9375,
+      "dot_class_acc": 0.9355,
+      "dot_class_acc_before": 0.4194,
+      "handwriting_holdout": 0.9942,
+      "handwriting_holdout_before": 0.9825,
+      "main_32_line_char_acc": 0.7859,
+      "main_32_line_char_acc_before": 0.5656,
+      "gt_box_cover": 0.4922,
+      "gt_box_cover_before": 0.3125,
+      "samples15": "15/15",
+      "variants48": "48/48",
+      "note": "对比基线为 v0 权重 + 原分割阈值；本版为 10x2 加入训练 + GT 框校准后的同一套评测"
+    },
+    "iter_multichar": {
+      "goal": "提升长串/多字准确率",
+      "baseline_char_acc": 0.7859,
+      "final_char_acc": 0.8125,
+      "baseline_gt_cover": 0.4922,
+      "final_gt_cover": 0.5016,
+      "baseline_avg_cuts": 25.44,
+      "final_avg_cuts": 23.7,
+      "line_full": "0/32（未破零）",
+      "guard": "15/15、48/48 零回退",
+      "steps": [
+        "投影多参数联合校准 33 组（最好 0.7937）",
+        "按 GT 框宽分布做过切合并后处理 137 组（最好 0.7984）",
+        "两者组合 30 组择优（0.8125）"
+      ],
+      "note": "分类器权重与 32×32 输入契约不变；仅改 preprocess.py 的分割参数与新增后处理"
+    },
+    "board_iter": {
+      "goal": "提升画板自由书写的多行/长串准确率",
+      "gen": {
+        "script": "board_gen.py",
+        "images": 898,
+        "exact_crops": 11752,
+        "scenarios": 6,
+        "note": "真实切片字库(10x2训练组)+训练字体合成，覆盖行距从宽到负重叠连续谱，黑白底各半"
+      },
+      "data": {
+        "train_pool": 20622,
+        "exact": 11752,
+        "linked": 8870,
+        "train": 16340,
+        "holdout": 4282,
+        "group_by": "source整图",
+        "guard": "15/15、48/48、真实截图 certain 6 张"
+      },
+      "select_score": 0.9732,
+      "result": {
+        "board_char_acc_before": 0.6741,
+        "board_char_acc_after": 0.8368,
+        "board_image_full_before": "30/898",
+        "board_image_full_after": "52/898",
+        "board_line_full_before": "131/1679",
+        "board_line_full_after": "237/1679",
+        "main32_char_acc_before": 0.8125,
+        "main32_char_acc_after": 0.8406,
+        "gt_crops": 0.9969,
+        "handwriting_holdout": 0.9766,
+        "samples15": "15/15",
+        "variants48": "48/48"
+      },
+      "note": "分类器结构/参数量/32×32 输入契约不变；权重 + preprocess.py 分割逻辑同时迭代"
+    }
+  },
+  "classes": "0123456789+-×÷=.",
+  "num_classes": 16,
+  "version": "0.11",
+  "name": "TinyExpr"
+}
