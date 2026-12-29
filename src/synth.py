@@ -2,9 +2,9 @@
 """合成训练数据：多字体渲染 + 手写形变/手绘运算符 + 整行算式图生成。
 不依赖任何外部数据集，可完全离线复现训练。
 """
-import glob
 import hashlib
 import os
+import sys
 import numpy as np
 import cv2
 from PIL import Image, ImageDraw, ImageFont
@@ -14,17 +14,76 @@ from preprocess import CLASSES, make_canvas
 CHARS = "".join(CLASSES)
 SYMBOLS = "+-×÷=."
 RNG = np.random.default_rng
-FONT_DIRS = ["/usr/share/fonts", "/usr/local/share/fonts",
-             os.path.expanduser("~/.fonts"), os.path.expanduser("~/.local/share/fonts")]
+FONT_EXTS = (".ttf", ".otf", ".ttc")
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.dirname(_HERE)
+_PROJECT_FONT_DIR = os.path.join(_ROOT, "assets", "fonts")
+
+
+def font_dirs():
+    """跨平台字体目录：由系统变量/项目位置推导，不写死任何绝对路径。
+
+    优先级（去重后只保留存在的目录）：
+      1. 项目自带 assets/fonts/
+      2. 环境变量 TINYEXPR_FONT_DIRS（多目录用 os.pathsep 分隔）
+      3. 平台系统字体目录（Windows: %WINDIR%\\Fonts 等）
+    """
+    dirs = [_PROJECT_FONT_DIR]
+    dirs += [d for d in os.environ.get("TINYEXPR_FONT_DIRS", "").split(os.pathsep) if d]
+    if os.name == "nt" or sys.platform.startswith("win"):
+        windir = os.environ.get("WINDIR") or os.environ.get("SystemRoot") \
+                 or os.path.join(os.environ.get("SystemDrive", "C:"), "Windows")
+        dirs.append(os.path.join(windir, "Fonts"))
+        local = os.environ.get("LOCALAPPDATA")
+        if local:
+            dirs.append(os.path.join(local, "Microsoft", "Windows", "Fonts"))
+    elif sys.platform == "darwin":
+        dirs += ["/Library/Fonts", "/System/Library/Fonts",
+                 os.path.expanduser("~/Library/Fonts")]
+    else:
+        dirs += ["/usr/share/fonts", "/usr/local/share/fonts",
+                 os.path.expanduser("~/.fonts"), os.path.expanduser("~/.local/share/fonts")]
+    seen, out = set(), []
+    for d in dirs:
+        d = os.path.abspath(os.path.expanduser(d))
+        if d not in seen and os.path.isdir(d):
+            seen.add(d)
+            out.append(d)
+    return out
+
+
+def font_files(dirs):
+    """扫描字体文件（大小写不敏感，含 .ttc 字体集合）。"""
+    paths = [p for p in os.environ.get("TINYEXPR_FONTS", "").split(os.pathsep) if p]
+    for d in dirs:
+        for base, _, files in os.walk(d):
+            for fn in files:
+                if fn.lower().endswith(FONT_EXTS):
+                    paths.append(os.path.join(base, fn))
+    # 兜底：目录扫描为空时，借助 matplotlib 的跨平台字体发现（训练依赖中已含）
+    if not paths:
+        try:
+            from matplotlib import font_manager
+            paths += [p for p in font_manager.findSystemFonts()
+                      if p.lower().endswith(FONT_EXTS)]
+        except Exception:
+            pass
+    return sorted(set(os.path.abspath(p) for p in paths if os.path.isfile(p)))
+
+
+def _no_font_hint():
+    return ("Windows 上请确认 %%WINDIR%%\\Fonts 可读；也可把 .ttf/.otf/.ttc 字体放进 %s，"
+            "或用环境变量 TINYEXPR_FONT_DIRS / TINYEXPR_FONTS 指定（多值用 '%s' 分隔）。"
+            % (_PROJECT_FONT_DIR, os.pathsep))
 
 
 def usable_fonts(limit=260):
     """扫描系统字体，挑出能完整渲染 16 个字符且字形互不相同的字体。"""
-    paths = []
-    for d in FONT_DIRS:
-        paths += glob.glob(os.path.join(d, "**", "*.ttf"), recursive=True)
-        paths += glob.glob(os.path.join(d, "**", "*.otf"), recursive=True)
-    paths = sorted(set(paths))
+    dirs = font_dirs()
+    paths = font_files(dirs)
+    if not paths:
+        raise RuntimeError("未找到任何字体文件（.ttf/.otf/.ttc）。已扫描目录：\n  %s\n%s"
+                           % ("\n  ".join(dirs) or "(无)", _no_font_hint()))
     if len(paths) > 900:  # 固定种子抽样，保证可复现
         idx = np.random.default_rng(2026).choice(len(paths), 900, replace=False)
         paths = [paths[i] for i in sorted(idx)]
@@ -39,11 +98,17 @@ def usable_fonts(limit=260):
             pass
         if len(good) >= limit:
             break
+    if not good:
+        raise RuntimeError(
+            "扫描到 %d 个字体文件，但没有一个能完整渲染 16 类字符"
+            "（需覆盖 0-9 及 + - ×(U+00D7) ÷(U+00F7) = .）。\n%s" % (len(paths), _no_font_hint()))
     return good
 
 
 def split_fonts(fonts, val_ratio=0.2):
     """按路径 md5 稳定划分训练/验证字体，验证集字体不参与训练。"""
+    if not fonts:
+        raise RuntimeError("字体列表为空：请先确认 usable_fonts() 能找到合格字体")
     tr, va = [], []
     for p in fonts:
         h = int(hashlib.md5(p.encode()).hexdigest(), 16) % 1000
@@ -195,6 +260,8 @@ def draw_crossbar_7(font_path, rng, s=72):
 
 
 def synth_char(ch, fonts, rng, hand_prob=0.35, crossbar7_prob=0.30):
+    if not fonts:
+        raise RuntimeError("字体列表为空，无法合成字符。%s" % _no_font_hint())
     if ch in SYMBOLS and rng.random() < hand_prob:
         mask = draw_hand_symbol(ch, rng)
     elif ch == '7' and rng.random() < crossbar7_prob:
