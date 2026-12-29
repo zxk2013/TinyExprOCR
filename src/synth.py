@@ -168,9 +168,37 @@ def draw_hand_symbol(ch, rng, s=72, augment=True):
     return _stroke_aug(warped, rng)
 
 
-def synth_char(ch, fonts, rng, hand_prob=0.35):
+def draw_crossbar_7(font_path, rng, s=72):
+    """0.2：欧陆式「带横线的 7」变体。
+
+    24.zip 主图里出现的 7 在竖撇中部多一横，原训练池（系统字体 + 手绘运算符）
+    没有这种写法，会被识别成 1/2/-。这里在字体 7 上叠一条抖动横线，
+    复用与正式渲染相同的几何/笔画增强，作为第 17 类形态而非新类别。
+    """
+    img = Image.new("L", (s, s), 0)
+    d = ImageDraw.Draw(img)
+    f = ImageFont.truetype(font_path, int(rng.integers(40, 60)))
+    bb = d.textbbox((0, 0), "7", font=f)
+    tw, th = bb[2] - bb[0], bb[3] - bb[1]
+    px, py = (s - tw) / 2 - bb[0], (s - th) / 2 - bb[1]
+    d.text((px, py), "7", font=f, fill=255, stroke_width=int(rng.integers(0, 2)))
+    base = np.array(img)
+    # 横线穿过竖撇中下部，长度随字形宽度变化，端点带轻微抖动
+    cy = int(py + th * rng.uniform(0.48, 0.68))
+    half = tw * rng.uniform(0.34, 0.52)
+    x0, x1 = int(px + tw / 2 - half), int(px + tw / 2 + half)
+    pts = [[int(x), int(cy + rng.normal(0, 1.0))]
+           for x in np.linspace(x0, x1, 6)]
+    cv2.polylines(base, [np.array(pts, np.int32)], False, 255,
+                  int(rng.integers(3, 5)), cv2.LINE_AA)
+    return _stroke_aug(_geom(base, rng), rng)
+
+
+def synth_char(ch, fonts, rng, hand_prob=0.35, crossbar7_prob=0.30):
     if ch in SYMBOLS and rng.random() < hand_prob:
         mask = draw_hand_symbol(ch, rng)
+    elif ch == '7' and rng.random() < crossbar7_prob:
+        mask = draw_crossbar_7(str(rng.choice(fonts)), rng)
     else:
         mask = render_font_char(ch, str(rng.choice(fonts)), rng)
     x = make_canvas(mask)

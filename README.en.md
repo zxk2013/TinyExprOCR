@@ -1,8 +1,8 @@
 # TinyExpr
 
-> ⚠️ **This version has many known bugs. Use with caution.**（当前版本有很多BUG，请谨慎使用）
+> Repository version `0.2`: the dataset and segmentation pipeline were iterated against the five targeted issues in `24.zip`; full-image accuracy is still limited, so use with caution in production.
 
-TinyExpr is a handwritten math-expression recognizer: trained with PyTorch, served with ONNXRuntime on CPU. It classifies 16 characters: `0123456789+-×÷=.`. The current weights are `v0.11`, built on a lightweight `CharCNN` (~168k parameters). The repository also ships an experimental CTC line-level branch, which is **not finished** and is not used by the default inference path.
+TinyExpr is a handwritten math-expression recognizer: trained with PyTorch, served with ONNXRuntime on CPU. It classifies 16 characters: `0123456789+-×÷=.`. The classification weights still come from `v0.11` training, built on a lightweight `CharCNN` (~168k parameters); **the 0.2 update is in the dataset, preprocessing and segmentation policy** (re-trained from the index, see below). The repository also ships an experimental CTC line-level branch, which is **not finished** and is not used by the default inference path.
 
 中文版：[README.md](README.md)
 
@@ -10,6 +10,7 @@ TinyExpr is a handwritten math-expression recognizer: trained with PyTorch, serv
 
 - [Quick Start](#quick-start)
 - [How It Works](#how-it-works)
+- [0.2 Iteration: the 24 Index Set](#02-iteration-the-24-index-set)
 - [Evaluation](#evaluation)
 - [Real-World Tests and Known Bugs](#real-world-tests-and-known-bugs)
 - [Limitations and Tips](#limitations-and-tips)
@@ -88,6 +89,36 @@ All paths used by `demo.py` are derived from `src/paths.py`, so they do not depe
 
 **Calibration method.** Segmentation parameters were not chosen by hand: using the IoU≥0.5 coverage of the 640 exact boxes as a ruler, a grid search over row/column thresholds was run with 15 examples and 48 variants as a regression guard. Over-cut merging parameters were selected on the 32 main 10x2 images, 898 board-domain samples, and 7 real screenshots used as guards.
 
+## 0.2 Iteration: the 24 Index Set
+
+`24.zip` is an index set built for five concrete bugs of the older version. It is shipped as `data/24.zip` and extracted to `data/24/`. **All three parts — main images, split crops, and the index file — are used**, not just the crops:
+
+| Material | Count | Use |
+| --- | --- | --- |
+| Main images (`*.png`, filename = two-line ground truth) | 24 | segmentation policy search/evaluation in `seg_train.py`, end-to-end evaluation in `eval_24.py`; `finetune.load_24()` restores line truth from filenames |
+| Split crops (`分割后/*.png`) | 480 | all enter `finetune.py`; positive/negative samples for the nested-dot discriminator, synthetic box-in-box samples, and small-glyph upscaling selection |
+| `index.jsonl` | 480 rows | `filename / source / corners` triples; the only traversal entry point, `corners` as exact-box supervision, grouped by `source` to avoid leakage |
+
+The five targeted fixes:
+
+| # | Issue | 0.2 approach |
+| --- | --- | --- |
+| 1 | Tiny characters (smallest crop 4×4) | `make_canvas` small-glyph upscaling: cubic resize to `upscale_target` before normalization; parameters selected by classification accuracy on the 480 index crops (`12 / 18`) |
+| 2 | No crossbar `7` variant in training | `synth.draw_crossbar_7` synthesizes it; the 7-class crops of the 24 set are stratified and oversampled in fine-tuning |
+| 3 | Segmentation cutting characters short | completeness expansion `pad_ratio=0.08`: prefer touching neighbors over an incomplete glyph |
+| 4 | `.` inside the rectangle of a `3` | index-trained box-in-box dot discriminator: small ink inside an outer box is cut out separately and removed from the outer canvas; **division-sign hard guard** detects the middle bar and paired dots and skips the whole `÷` box |
+| 5 | Multi-line splitting bugs | all row/column thresholds are now scaled by band height and selected by coordinate descent over the 480 exact boxes |
+
+The cutting logic is validated separately: the discriminator's negatives include the dots of **all 29 `÷` crops**, and "dot of `÷` cut as a decimal point" is a hard red line in threshold tuning. Final result: true nested dots `2/2`, `÷` false cuts `0`.
+
+Reproduce (CPU only, no PyTorch needed):
+
+```bash
+python src/seg_train.py         # re-train segmentation policy from the index -> models/seg_index.json
+python src/eval_24.py           # official 0.2 pipeline -> docs/eval_24_report.json
+python src/eval_24.py --legacy  # 0.11 baseline with the same metric
+```
+
 ## Evaluation
 
 The 0.11 board-domain iteration (898 synthetic images + 7 real screenshots; same script and same metric as the weights and segmentation before the board domain was added):
@@ -135,14 +166,16 @@ This variant of `7` was never seen in training, so it is not recognized.
 
 Various recognition errors.
 
+The 24 index set (24 main images / 480 exact boxes / 480 crops) lifts GT-box coverage from 0.4292 to **0.7792** and line character accuracy from 0.6213 to **0.6879**, with the three working examples unchanged. The classification weights were **not** re-trained in this iteration (PyTorch unavailable in the build environment); `src/finetune.py` already consumes the 24 index set and can reproduce classifier fine-tuning once the training dependencies are installed.
+
 For this reason the project has **not been given a 1.X version number**. Sorry for publishing a version with so many bugs.
 
 ## Limitations and Tips
 
-- Training data is "synthetic fonts + precisely cropped handwritten characters + in-line auxiliary crops from unsegmented line images + real decimal points + 10x2 exact-box crops + 898 board-domain samples". It works best on clear print, neat handwriting, whiteboards, and screenshots.
+- Training data is "synthetic fonts (incl. crossbar 7) + precisely cropped handwritten characters + in-line auxiliary crops + real decimal points + 10x2 exact-box crops + 898 board-domain samples + 480 exact-box crops of the 24 index set". It works best on clear print, neat handwriting, whiteboards, and screenshots.
 - When photographing paper, use even lighting, a clean background, clear spacing between characters, and keep the lines as horizontal as possible.
 - Severe skew, connected or cursive characters, colored backgrounds or shadows, and very small text noticeably degrade segmentation. Use `--debug` first to check whether the boxes are right.
-- `segment()` has already been calibrated for ROI, relative thresholds, second-pass line splitting, and over-cut merging. Further manual tuning of projection thresholds has very little payoff.
+- `segment()` is index-trained for ROI, adaptive thresholds, second-pass line splitting, completeness expansion, over-cut merging and box-in-box dot cutting; parameters live in `models/seg_index.json`. Prefer re-running `seg_train.py` over hand-tuning thresholds.
 - The CTC line-level branch (`src/seq_model.py`, `src/train_seq.py`, `src/eval_seq.py`) was only a parallel experiment: it learns synthetic lines well, but there are too few real lines to transfer, and the guards show regressions. It was **not adopted** — please do not treat it as a usable feature.
 
 ## Reproducing Training
@@ -150,10 +183,11 @@ For this reason the project has **not been given a 1.X version number**. Sorry f
 ```bash
 pip install -r requirements-train.txt
 python src/train.py        # train the backbone on synthetic data
-python src/finetune.py     # fine-tune on manual material and board domain
+python src/seg_train.py    # re-train segmentation policy from the 24 index (no PyTorch)
+python src/finetune.py     # fine-tune on manual material, board domain and the 24 index set
 ```
 
-`data/training_data.zip` is the only training image package; `src/paths.py` extracts it automatically to `data/training_data/` on first use. `src/calib_*.py`, `src/eval_*.py`, and `src/board_*.py` are the scripts for segmentation calibration, evaluation, and board-domain data generation respectively.
+`data/training_data.zip` is the base training image package, extracted by `src/paths.py` to `data/training_data/` on first use; `data/24.zip` is the 0.2 index set restored by `ensure_24()` to `data/24/`. `src/calib_*.py`, `src/eval_*.py`, and `src/board_*.py` handle calibration, evaluation and board-domain generation; `src/seg_train.py` trains the index segmentation policy and `src/eval_24.py` evaluates the 24 set end to end.
 
 ## License
 

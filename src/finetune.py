@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""用人工素材微调模型，并重新导出全部权重。TinyExpr 版本 0.11。
+"""用人工素材微调模型，并重新导出全部权重。TinyExpr 版本 0.2。
 
 数据（唯一数据包 data/training_data.zip，首次运行由 paths.ensure_data() 自动解压到
 data/training_data/，无需手工解压，与当前工作目录无关）：
@@ -7,6 +7,10 @@ data/training_data/，无需手工解压，与当前工作目录无关）：
   人工/ —— 未分割整行图（单字重复 / 单行 / 双行 / 反相），提供行相关辅助
   逗号/ —— 16 张人工小数点样本（第 16 类 '.'），提供真实点形态
   10x2/ —— 32 张 10×2 主图 + 640 张精确框切片 + index.jsonl（切片↔主图↔角点↔整行标签）
+0.2 新增 data/24.zip（由 paths.ensure_24() 复原到 data/24/）：
+  24 张主图 + 480 张「分割后/」精确框切片 + index.jsonl 三元组，
+  文件名即两行真值（逗号分行），切片文件名首字符即标签。
+  主图用于分割训练/评测，切片全部进入微调，7 类分层过采样补「带横线的 7」变体。
 可选：data/board_samples.zip 由 src/board_gen.py 生成，缺失时自动跳过该分支。
 
 两类素材是同一批笔迹的两种视图：精裁版教「字符长什么样」，整行版教
@@ -24,7 +28,8 @@ import numpy as np, cv2, torch, torch.nn as nn
 
 HERE=os.path.dirname(os.path.abspath(__file__))
 
-from paths import ROOT, MODELS, ASSETS, DATA, DOCS, OUT_DIR, DATA_DIR, ensure_data
+from paths import (ROOT, MODELS, ASSETS, DATA, DOCS, OUT_DIR, DATA_DIR,
+                   ensure_data, ensure_24, D24)
 ensure_data()
 
 sys.path.insert(0,HERE)
@@ -35,7 +40,7 @@ from train import online_aug
 
 torch.set_num_threads(min(3,os.cpu_count() or 2))
 SEED=20261227
-VERSION='0.11'
+VERSION='0.2'
 D10=os.path.join(DATA_DIR, '10x2')
 
 
@@ -153,6 +158,42 @@ def load_10x2():
     va=np.array([i for i,s in enumerate(S) if s in vaset],int)
     tr=np.array([i for i,s in enumerate(S) if s in trset],int)
     return X,Y,tr,va,sources
+
+
+def load_24():
+    """0.2：data/24.zip 索引集合 -> 480 张精确框切片 + 24 张主图整行真值。
+
+    一律以 index.jsonl 遍历（主图/切片名可能以 '.' 开头，glob 会漏）。
+    按 source（主图）整图分组划分，避免同图的 20 个切片跨训练/留出集合。
+    返回 X,Y,tr,va,sources,truths；truths 为主图文件名去掉行分隔逗号后的 20 字符真值，
+    供 src/eval_24.py 与 seg_train.py 复用。
+    """
+    ensure_24()
+    idx=os.path.join(D24,'index.jsonl')
+    empty=np.zeros((0,1,32,32),np.float32)
+    if not os.path.exists(idx):
+        return empty,np.array([],np.int64),np.array([],int),np.array([],int),[],[]
+    rows=[json.loads(l) for l in open(idx,encoding='utf-8') if l.strip()]
+    X=[];Y=[];S=[]
+    for r in rows:
+        p=os.path.join(D24,r['filename'])
+        if not os.path.exists(p) or not os.path.exists(os.path.join(D24,r['source'])): continue
+        ch=os.path.basename(r['filename']).split(',')[0]
+        if ch not in CLASSES: continue
+        im=cv2.imdecode(np.fromfile(p,np.uint8),cv2.IMREAD_GRAYSCALE)
+        if im is None: continue
+        X.append(make_canvas(ink_mask(im))); Y.append(CLASSES.index(ch)); S.append(r['source'])
+    if not X:
+        return empty,np.array([],np.int64),np.array([],int),np.array([],int),[],[]
+    X=np.stack(X)[:,None].astype(np.float32); Y=np.array(Y,np.int64); S=np.array(S)
+    sources=sorted(set(S))
+    rng=np.random.default_rng(2026+24); order=rng.permutation(len(sources))
+    k=max(1,int(round(len(order)*0.2)))
+    vaset=set(sources[i] for i in order[:k]); trset=set(sources)-vaset
+    va=np.array([i for i,s in enumerate(S) if s in vaset],int)
+    tr=np.array([i for i,s in enumerate(S) if s in trset],int)
+    truths={'%s'%src: ''.join(c for c in src[:-4] if c!=',') for src in sources}
+    return X,Y,tr,va,sources,truths
 
 
 DBOARD = os.path.join(DATA_DIR, 'board_samples')
@@ -375,6 +416,17 @@ def main():
               f'（{len(trsrcB)} 训练图 / {len(vasrcB)} 留出图，按整图分组）')
     else:
         use_board=False
+    use_24='--no-24' not in sys.argv
+    if use_24:
+        X24,Y24,tr24,va24,src24,truth24=load_24()
+    else:
+        X24,Y24,tr24,va24,src24,truth24=(np.zeros((0,1,32,32),np.float32),
+            np.array([],np.int64),np.array([],int),np.array([],int),[],{})
+    if len(Y24):
+        print(f'24 索引集合 {len(Y24)} 张精确框切片：训练 {len(tr24)} / 留出 {len(va24)}'
+              f'（{len(src24)} 张主图按 source 分组，主图真值 {sum(len(t) for t in truth24.values())} 字符）')
+    else:
+        use_24=False
     ftr,fva=split_fonts(usable_fonts())
     Xsyn,Ysyn=synth_dataset(300,ftr,777)   # 合成池（16 类），防灾难性遗忘
     # 整行点形态辅助：让点类见到推理链路里的真实分割形态
@@ -401,6 +453,8 @@ def main():
     tr10_t=torch.from_numpy(tr10) if len(tr10) else None
     XB_t,YB_t=torch.from_numpy(XB),torch.from_numpy(YB) if len(YB) else None
     trB_t=torch.from_numpy(trB) if len(trB) else None
+    X24_t,Y24_t=torch.from_numpy(X24),torch.from_numpy(Y24) if len(Y24) else None
+    tr24_t=torch.from_numpy(tr24) if len(tr24) else None
     dot_idx=CLASSES.index('.'); dash_idx=CLASSES.index('-')
     use_dot_aux=len(YD)>0 and len(YDL)>0
     epochs=10 if (expanded or use_dot_aux) else 6
@@ -442,6 +496,15 @@ def main():
             if len(core):
                 pick=trB_t[core[torch.randperm(len(core))[:min(1200,len(core))]]]
                 parts.append(XB_t[pick]); labs.append(YB_t[pick])
+        if use_24:
+            # 24.zip 的 480 个精确框切片全部进入微调；按主图分组，4 倍混入
+            base=X24_t[tr24_t]; blab=Y24_t[tr24_t]
+            parts.append(base.repeat(4,1,1,1)); labs.append(blab.repeat(4))
+            # 带横线的 7 是新变体：把 24 集合里 7 类切片再分层补一批
+            s7=torch.where(blab==CLASSES.index('7'))[0]
+            if len(s7):
+                pick=tr24_t[s7[torch.randperm(len(s7))]]
+                parts.append(X24_t[pick].repeat(4,1,1,1)); labs.append(Y24_t[pick].repeat(4))
         xb=torch.cat(parts); yb=torch.cat(labs)
         perm=torch.randperm(len(yb))
         for i in range(0,len(yb),128):
@@ -451,14 +514,17 @@ def main():
         a=acc(m,Xva,Yva); d=acc(m,Xdv,Ydv)
         e=acc(m,X10[va10],Y10[va10]) if len(va10) else 0.0
         b=acc(m,XB[vaB],YB[vaB]) if len(vaB) else 0.0
-        if len(vaB):
+        f=acc(m,X24[va24],Y24[va24]) if len(va24) else 0.0
+        if len(va24):
+            score=0.25*a+0.12*d+0.20*e+0.25*b+0.18*f
+        elif len(vaB):
             score=0.30*a+0.15*d+0.25*e+0.30*b
         elif len(va10):
             score=0.4*a+0.2*d+0.4*e if (expanded or use_dot_aux) else 0.6*a+0.4*e
         else:
             score=0.6*a+0.4*d if (expanded or use_dot_aux) else a
         print(f'  ep{ep+1}/{epochs} 手写验证 {a:.4f}  点类验证 {d:.4f}  '
-              f'10x2留出 {e:.4f}  画板留出 {b:.4f}  综合 {score:.4f}')
+              f'10x2留出 {e:.4f}  画板留出 {b:.4f}  24留出 {f:.4f}  综合 {score:.4f}')
         if score>best: best,best_state=score,copy.deepcopy(m.state_dict())
     m.load_state_dict(best_state); m.eval()
 
@@ -477,12 +543,22 @@ def main():
     cfg['dot_class']=dict(label='.',real_samples=int(len(YD)),
         line_form_crops=int(len(YDL)),
         note='统一数据包 逗号/ 的 16 张人工小数点样本 + 合成字体/手绘点 + 含小数点整行算式经正式 segment 切出的真实形态样本；输出层由 15 类增量扩展')
-    cfg['training_data']='合成字体(16类) + 统一数据包(分类/ 精裁单字符、人工/ 整行弱切分辅助、逗号/ 小数点、10x2/ 精确框切片)'
+    cfg['training_data']=('合成字体(16类, 含带横线7变体) + 统一数据包(分类/ 精裁单字符、人工/ 整行弱切分辅助、'
+                          '逗号/ 小数点、10x2/ 精确框切片) + 24索引集合(24 主图 / 480 分割后切片 / index.jsonl)')
     cfg['version']=VERSION
     cfg['finetune_select_score']=round(best,4)
+    cfg['finetune_select_score_weights']='0.25手写 + 0.12点类 + 0.20 10x2留出 + 0.25画板留出 + 0.18 24留出'
     cfg['dataset_10x2']=dict(enabled=bool(use_10x2),images=int(len(src10)),
         indexed_crops=int(len(Y10)),train_crops=int(len(tr10)),holdout_crops=int(len(va10)),
         note='统一数据包 10x2/：32 张主图文件名即两行真值，index.jsonl 给出 640 个精确框切片；按 source 分组划分，点类/减号类分层过采样，留出准确率进入选模分数')
+    cfg['dataset_24']=dict(enabled=bool(use_24),zip='data/24.zip',images=int(len(src24)),
+        indexed_crops=int(len(Y24)),train_crops=int(len(tr24)),holdout_crops=int(len(va24)),
+        main_truth_chars=int(sum(len(t) for t in truth24.values())),
+        note='24.zip 的主图/分割后切片/索引三元组全部用上；按 source 整图分组，4 倍混入微调，7 类分层过采样补带横线 7 变体；主图真值供 eval_24.py 与 seg_train.py 复用')
+    cfg['variant_7_crossbar']=dict(enabled=True,module='synth.draw_crossbar_7',
+        note='训练池没有带横线的 7 变体；字体 7 叠抖动横线 + 复用几何/笔画增强，24 集合的 7 切片再分层过采样')
+    cfg['segment_index_policy']=dict(file='models/seg_index.json',train_script='src/seg_train.py',
+        note='以 24 索引的 480 个精确框训练尺度自适应分割参数 + 框中框点判别器；除号结构硬保护，÷误切 0')
     json.dump(cfg,open(os.path.join(MODELS, 'model_config.json'),'w',encoding='utf-8'),ensure_ascii=False,indent=2)
     rp=os.path.join(DOCS, 'train_report.json')
     if os.path.exists(rp):
@@ -493,6 +569,9 @@ def main():
             train_crops=int(len(tr10)),holdout_crops=int(len(va10)),
             select_score=round(best,4),
             note='精确框切片按主图分组划分，点类/减号类分层过采样混入微调')
+        rep['finetune']['dataset_24']=dict(images=int(len(src24)),indexed_crops=int(len(Y24)),
+            train_crops=int(len(tr24)),holdout_crops=int(len(va24)),
+            note='24.zip 三元组全部用上，按主图分组，带横线 7 分层过采样')
         json.dump(rep,open(os.path.join(OUT_DIR,'train_report.json'),'w',encoding='utf-8'),ensure_ascii=False,indent=2)
     cm=os.path.join(MODELS, 'class_map.json')
     json.dump({'classes':CLASSES,'num_classes':NUM_CLASSES,

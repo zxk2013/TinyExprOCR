@@ -252,7 +252,7 @@
     },
     "bug_image": "4+3",
     "onnx_vs_torch_max_diff": 2.384185791015625e-06,
-    "version": "0.11",
+    "version": "0.2",
     "dataset_10x2": {
       "images": 32,
       "indexed_crops": 640,
@@ -334,6 +334,13 @@
   },
   "classes": "0123456789+-×÷=.",
   "num_classes": 16,
-  "version": "0.11",
-  "name": "TinyExpr"
+  "version": "0.2",
+  "name": "TinyExpr",
+  "dataset_24": {
+    "zip": "data/24.zip",
+    "mains": 24,
+    "index_rows": 480,
+    "indexed_crops": 480,
+    "note": "0.2 索引集合：主图/分割后图/索引三元组全部用上；分割策略由 seg_train.py 训练，评测见 docs/eval_24_report.json"
+  }
 }

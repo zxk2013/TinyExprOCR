@@ -1,0 +1,223 @@
+{
+  "version": "0.2",
+  "kind": "index_trained_segmentation_policy",
+  "trained_on": {
+    "zipfile": "data/24.zip",
+    "mains": 24,
+    "index_rows": 480,
+    "indexed_crops": 480,
+    "note": "24.zip 的主图/分图/索引三元组全部参与；索引 corners 作为精确框监督"
+  },
+  "policy": {
+    "row_th": 0.05,
+    "row_min_len": 3,
+    "row_min_ratio": 0.02,
+    "row_max_gap_ratio": 0.01,
+    "col_th": 0.004,
+    "col_min_px": 0,
+    "col_min_len": 1,
+    "col_min_ratio": 0.004,
+    "col_max_gap": 0,
+    "small_baseline": 0.42,
+    "flat_gap_ratio": 0.22,
+    "flat_seg_ratio": 0.4,
+    "wide_ratio": 1.6,
+    "split_low": 1,
+    "valley_min": 2,
+    "main_h": 0.3,
+    "tall_ratio": 1.35,
+    "gap_ratio": 0.38,
+    "min_cc": 2,
+    "min_per_cluster": 1,
+    "pad": 2,
+    "pad_ratio": 0.08,
+    "completeness": 1,
+    "narrow_w": 32.0,
+    "merged_max_w": 58.0,
+    "trigger": 10,
+    "min_ink_upscale": 12,
+    "upscale_target": 18,
+    "narrow_ratio": 0.3,
+    "merged_max_ratio": 1.05
+  },
+  "dot": {
+    "enabled": true,
+    "thresh": 0.7,
+    "div_guard": true,
+    "coef": [
+      -0.13709548278882472,
+      -0.18158628680762434,
+      0.04269513551006522,
+      0.05182889881520102,
+      -0.08237311355085608,
+      -1.7026033344596503,
+      0.002666797648994205,
+      -0.043086355094135435,
+      0.20597808743950813,
+      0.7113342301981371,
+      0.4882887585760556,
+      1.251810993758272,
+      -1.814342443038465,
+      0.28017937182137126
+    ],
+    "intercept": 0.6030246764141062,
+    "features": [
+      "cc_w_rel",
+      "cc_h_rel",
+      "cc_y_rel",
+      "cc_x_rel",
+      "mid_bar",
+      "paired_dot",
+      "cc_area_rel",
+      "bottom_dist_rel",
+      "box_aspect",
+      "cc_bottom_bias",
+      "cc_aspect",
+      "cc_solidity",
+      "n_small_cc",
+      "upper_small_cc"
+    ],
+    "train": {
+      "samples": 111,
+      "positives": 31,
+      "div_negatives": 49,
+      "train_acc": 0.8018,
+      "div_guard_pass": 1.0
+    },
+    "max_per_box": 1,
+    "tuning": {
+      "thresh": 0.7,
+      "max_per_box": 1,
+      "precision": 0.7857,
+      "recall": 0.2895,
+      "nested_recall": 1.0,
+      "div_false": 0,
+      "cut_dots": 14,
+      "gt_dots": 38
+    }
+  },
+  "train": {
+    "seed": 20261229,
+    "method": "coordinate-descent over 480 index boxes + logistic-regression nested-dot discriminator",
+    "baseline_0_11": {
+      "cover": 0.4292,
+      "line_acc": 0.8542,
+      "cuts": 377
+    },
+    "policy_only": {
+      "score": 0.8425,
+      "cover": 0.7708,
+      "line_acc": 0.8333,
+      "count_err": 0.1167,
+      "cuts": 452
+    },
+    "final": {
+      "score": 0.8771,
+      "cover": 0.7792,
+      "line_acc": 0.8333,
+      "nested_hit": 1,
+      "nested_all": 2,
+      "div_false": 0,
+      "cuts": 466
+    },
+    "history": [
+      {
+        "step": "default",
+        "score": 0.6410416666666666,
+        "cover": 0.5958333333333333
+      },
+      {
+        "step": "r0:row_th",
+        "value": 0.08,
+        "score": 0.6641666666666667,
+        "cover": 0.6145833333333334
+      },
+      {
+        "step": "r0:main_h",
+        "value": 0.3,
+        "score": 0.7054166666666667,
+        "cover": 0.6479166666666667
+      },
+      {
+        "step": "r0:tall_ratio",
+        "value": 1.35,
+        "score": 0.710625,
+        "cover": 0.65
+      },
+      {
+        "step": "r0:pad_ratio",
+        "value": 0.08,
+        "score": 0.745,
+        "cover": 0.6854166666666667
+      },
+      {
+        "step": "r0:narrow_ratio",
+        "value": 0.3,
+        "score": 0.8287499999999999,
+        "cover": 0.7645833333333333
+      },
+      {
+        "step": "r0:trigger",
+        "value": 10,
+        "score": 0.8291666666666666,
+        "cover": 0.7645833333333333
+      },
+      {
+        "step": "r1:row_th",
+        "value": 0.05,
+        "score": 0.8425,
+        "cover": 0.7708333333333334
+      }
+    ],
+    "upscale_tuning": {
+      "chosen": {
+        "min_ink_upscale": 12,
+        "upscale_target": 18
+      },
+      "note": "480 张索引切片 + 正式分类头择优，对 7 类与 . 类加权，防小字修好却训坏点类",
+      "history": [
+        {
+          "min_ink_upscale": 0,
+          "upscale_target": 0,
+          "total_acc": 0.9224,
+          "dot_acc": 0.9429,
+          "seven_acc": 0.6452,
+          "score": 1.3988
+        },
+        {
+          "min_ink_upscale": 12,
+          "upscale_target": 18,
+          "total_acc": 0.9245,
+          "dot_acc": 0.9143,
+          "seven_acc": 0.7419,
+          "score": 1.4214
+        },
+        {
+          "min_ink_upscale": 14,
+          "upscale_target": 22,
+          "total_acc": 0.9329,
+          "dot_acc": 0.8571,
+          "seven_acc": 0.7419,
+          "score": 1.4126
+        },
+        {
+          "min_ink_upscale": 10,
+          "upscale_target": 20,
+          "total_acc": 0.9329,
+          "dot_acc": 0.8857,
+          "seven_acc": 0.7419,
+          "score": 1.4212
+        },
+        {
+          "min_ink_upscale": 14,
+          "upscale_target": 26,
+          "total_acc": 0.9161,
+          "dot_acc": 0.8,
+          "seven_acc": 0.7419,
+          "score": 1.3787
+        }
+      ]
+    },
+    "seconds": 22.4
+  }
+}

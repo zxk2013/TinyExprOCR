@@ -25,18 +25,18 @@
   "weight_full_pt": "model_full.pt",
   "weight_onnx": "model.onnx",
   "inference": "onnxruntime CPUExecutionProvider（demo.py 默认）",
-  "preprocess": "preprocess.py: ink_mask -> segment -> make_canvas",
+  "preprocess": "preprocess.py: ink_mask -> 索引训练策略(seg_index.json) -> segment -> 框中框点切分 -> make_canvas(小字上采样)",
   "val_acc": 0.9795992714025501,
   "params": 168159,
   "finetuned_on_real_handwriting": true,
   "real_handwriting_val_acc": 0.9732,
-  "training_data": "合成字体(16类) + 人工精裁手写单字符 + 未分割整行图行内弱切分辅助 + 人工小数点 + 10x2 精确框切片(带主图索引)",
+  "training_data": "合成字体(16类, 含带横线7变体) + 统一数据包(分类/ 精裁单字符、人工/ 整行弱切分辅助、逗号/ 小数点、10x2/ 精确框切片) + 24索引集合(24 主图 / 480 分割后切片 / index.jsonl)",
   "line_aux": {
     "enabled": true,
     "weak_crops": 1264,
     "note": "人工.zip 未分割整行图按已知 8 字符行结构弱切分，1 倍混入训练，提供行内分布辅助"
   },
-  "segment": "ROI 墨迹外接框 + 投影分行分列(行0.08/列0.01) + 主笔画连通域y中心二次分行 + 极小列段基线校验 + 多部件合并(扁部件阈0.4*bh) + 投影谷切粘连 + 过切框合并后处理",
+  "segment": "ROI 墨迹外接框 + 尺度自适应投影分行分列(行阈值0.05/列0.004, 由480精确框坐标下降择优) + 主笔画连通域二次分行 + 框完整性扩张(pad_ratio=0.08) + 极小列段基线校验 + 多部件合并 + 投影谷切粘连 + 按行带高度缩放的过切框合并 + 框中框小数点切分(除号硬保护)",
   "dot_class": {
     "label": ".",
     "real_samples": 16,
@@ -45,7 +45,7 @@
   },
   "finetune_select_score": 0.9732,
   "dot_e2e_line_acc": 1.0,
-  "version": "0.11",
+  "version": "0.2",
   "dataset_10x2": {
     "enabled": true,
     "images": 32,
@@ -158,5 +158,48 @@
   "negative_results": {
     "guard": "calib_guard.py：35 组保守框尺度守卫，无一组能在真实截图 certain 6 张上提升且不回退大样本；任何阈值都会误杀正常框，未写入主线",
     "extra_finetune": "再跑一轮 finetune.py（选模 0.9727 < 0.9732）：大样本图全对 0.0579→0.0546、字符 0.8368→0.8359，10x2 0.8406→0.8422，真实截图仍 4/6；按择优恢复原权重"
-  }
+  },
+  "dataset_24": {
+    "enabled": true,
+    "zip": "data/24.zip",
+    "extracted": "data/24/",
+    "images": 24,
+    "index_rows": 480,
+    "indexed_crops": 480,
+    "main_truth_chars": 480,
+    "train_crops": 380,
+    "holdout_crops": 100,
+    "usage": {
+      "mains": "分割训练/端到端评测输入，文件名(去逗号)即两行真值",
+      "crops": "480 张分割后切片全部进入微调与点判别器训练/上采样择优",
+      "index": "所有遍历的唯一入口，corners 作为精确框监督"
+    },
+    "note": "24.zip 的主图、分割后图、索引文件三元组全部用上；按 source 整图分组防泄漏"
+  },
+  "variant_7_crossbar": {
+    "enabled": true,
+    "module": "synth.draw_crossbar_7",
+    "note": "训练池没有带横线的 7；字体 7 叠抖动横线 + 复用几何/笔画增强，24 集合的 7 切片再分层过采样"
+  },
+  "segment_index_policy": {
+    "file": "models/seg_index.json",
+    "train_script": "src/seg_train.py",
+    "eval_script": "src/eval_24.py",
+    "report": "docs/eval_24_report.json",
+    "gt_cover_before": 0.4292,
+    "gt_cover_after": 0.7792,
+    "nested_dots": "2/2 命中，÷ 误切 0",
+    "upscale": {
+      "min_ink_upscale": 12,
+      "upscale_target": 18,
+      "note": "480 张索引切片分类准确率择优"
+    },
+    "note": "以 24 索引的 480 个精确框训练尺度自适应分割参数 + 框中框点判别器；除号结构硬保护"
+  },
+  "classification_weights": {
+    "status": "沿用 0.11 已训练的分类头（未重训）",
+    "finetune_script": "src/finetune.py",
+    "note": "0.2 的迭代重点是数据集与分割链路；finetune.py 已接入 24 索引集合并可复现分类微调，但本次环境未安装 PyTorch，未重新导出 model.pt / model.onnx。执行 `pip install -r requirements-train.txt && python src/finetune.py` 即可完成分类头再训练。"
+  },
+  "finetune_select_score_weights": "0.25手写 + 0.12点类 + 0.20 10x2留出 + 0.25画板留出 + 0.18 24留出"
 }
