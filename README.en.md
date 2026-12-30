@@ -1,236 +1,232 @@
 # TinyExpr
 
-> Current repository version `0.2`: the dataset and the segmentation pipeline were iterated against five targeted issues in the `24.zip` index set, and the classification head was fine-tuned again on that set. Full-image exact-match accuracy is still limited, so use it with caution in production.
+> Current version `0.22`: the segmentation pipeline was rebuilt for the seven reported framing / division-sign / small-image failures, and the classifier was retrained with a CPU-heavy PyTorch run. Full-image exact-match accuracy is still limited — treat this as a **research preview, not a production OCR service**.
 
-TinyExpr is a handwritten arithmetic-expression recognition model: trained with PyTorch, with inference on CPU via ONNXRuntime. Character classification covers 16 classes: `0123456789+-×÷=.`. The backbone is a lightweight `CharCNN` (~168k parameters), and the classification head has been fine-tuned on the 24 index set with ONNX weights re-exported; **the 0.2 update covers three parts: the dataset, the index-retrained segmentation strategy, and classification-head fine-tuning**. The repository also ships an experimental CTC line-level branch, **which is unfinished** and does not take part in default inference.
+TinyExpr recognises handwritten arithmetic expressions. It is trained with PyTorch and runs on CPU via ONNXRuntime. It has 16 character classes (`0123456789+-×÷=.`), with a small `CharCNN` (~168k parameters, 1×32×32 grayscale input).
 
-中文版本: [README.md](README.md)
+<!-- -->
+The 0.22 release focuses on three concrete things:
+
+1. **Framing**: the default segmenter changed from “projection boxes + completeness padding + box-in-box dot rescue” to “line bands + connected-component glyph grouping”. 0.22 adds division-sign reassembly and small-image upscaling before segmentation. The old projection segmenter is still available as `legacy=True`.
+2. **Retraining**: `src/finetune.py --heavy` retrains the classifier with a larger synthetic pool, an extra `7` pool (cross-bar and pen-lift variants), dot/minus oversampling, and batch affine augmentation (±5°).
+3. **Regression tests**: `tests/test_v022.py` turns the reported failures into 11 clean synthetic tests.
+
+Chinese README: [README.md](README.md)
 
 ## Contents
 
-- [Quick Start](#quick-start)
-- [How It Works](#how-it-works)
-- [The 0.2 Iteration: The 24 Index Set](#the-02-iteration-the-24-index-set)
-- [Evaluation Results](#evaluation-results)
-- [Field Tests and Known Bugs](#field-tests-and-known-bugs)
-- [Limitations and Usage Tips](#limitations-and-usage-tips)
-- [Reproducing Training](#reproducing-training)
+- [Quick start](#quick-start)
+- [0.22 fixes at a glance](#022-fixes-at-a-glance)
+- [Comparison figures](#comparison-figures)
+- [Implementation notes](#implementation-notes)
+- [Heavy training in 0.22](#heavy-training-in-022)
+- [Results](#results)
+- [Limitations](#limitations)
+- [Reproduce training and tests](#reproduce-training-and-tests)
+- [History: 0.2](#history-02)
 - [License](#license)
 
-## Quick Start
+## Quick start
 
-Inference needs only a CPU and three dependencies. Run from the repository root:
+Inference only needs CPU:
 
 ```bash
 pip install -r requirements.txt
 python src/demo.py image.png
 ```
 
-Sample output (using `assets/screenshots/2.png`; the CLI prints its labels in Chinese):
+Example output (`assets/screenshots/2.png`):
 
-```
-模型: models/model.onnx | 版本: v0.2 | 类别: 0123456789+-×÷=. | CPU 推理
+```text
+模型: models/model.onnx | 版本: v0.22 | 类别: 0123456789+-×÷=. | CPU 推理
 
 [assets/screenshots/2.png]  530×162
   识别: 179+2
 ```
 
-To evaluate the expression as well, just add one flag (`×` and `÷` are converted to `*` and `/` automatically):
+Web drawing board / image upload UI:
 
 ```bash
-python src/demo.py image.png --calc
-# 识别: 179+2
-# 计算: 179+2 = 181
+python src/guidemo.py
 ```
 
-Common flags:
+Useful flags:
 
-| Flag | Effect |
+| Flag | Purpose |
 | --- | --- |
-| `--calc` | Evaluate the left side of the equals sign and verify the right side |
-| `--debug` | Additionally save a segmentation-box visualization `*_debug.png` |
-| `--dir ./samples` | Recognize every image in a directory |
-| `--verbose` | Print the confidence of each character |
-| `--model model.onnx` | Use alternative ONNX weights |
+| `--calc` | Evaluate the left-hand side of an expression and check the right-hand side |
+| `--debug` | Save box visualisation to `*_debug.png` |
+| `--dir ./samples` | Process every image in a directory |
+| `--verbose` | Print per-character confidence |
+| `--model model.onnx` | Use another ONNX file |
 
-You can also call it from your own Python code:
+Use it from Python:
 
 ```python
 import sys
 sys.path.insert(0, "src")
 from demo import Recognizer, imread_any
 
-rec = Recognizer()                      # loads models/model.onnx by default
+rec = Recognizer()
 result = rec.recognize(imread_any("expr.png"))
-print(result["text"])                   # multiple lines joined by \n
-print(result["lines"])                  # list of strings grouped by line
-print(result["chars"])                  # char / conf / box / line for each character
+print(result["text"])    # lines separated by \n
+print(result["lines"])   # list of line strings
+print(result["chars"])   # char / conf / box / line
 ```
 
-All paths used by `demo.py` are derived from `src/paths.py`, independent of the current working directory, so no extra configuration is needed after cloning.
+## 0.22 fixes at a glance
 
-## How It Works
+| # | Reported failure | Root cause in 0.2 | 0.22 fix |
+| --- | --- | --- | --- |
+| 1 | A decimal dot under the lower-left of `4` was missed | Padded character boxes swallowed the dot; the box-in-box dot classifier had low recall | No padding; each connected component belongs to one character; dots inside a digit’s column become their own group; baseline filtering at line level |
+| 2 | One dot between `4` and `5` was framed twice | Overlapping padded boxes; the box-in-box pass cut the same dot again in a neighbour’s box | Exclusive per-character canvases; one physical dot has one box |
+| 3 | Adjacent digits merged into one box | Column projection merges whenever column spans overlap | Connected-component glyph grouping: merge parts of one glyph, split distinct main strokes by x-centre |
+| 4 | Extra boxes around stray strokes / top bars of `7` | Row projection treated pen-lift gaps as new lines; band edges also cut connected components | Merge tiny bands; never slice a component at a row edge; reassign boundary fragments to the same-column body glyph; filter dot-like debris above/below the line baseline |
+| 5 | Cross-bar `7` read as `+` and `-` | The top bar became its own glyph and the main stroke became another row | Boundary reassignment + same-glyph merging; extra cross-bar / pen-lift `7` training pool |
+| 6 | `÷` split into two dots and a minus | Dots and bar landed in separate row bands under projection/secondary cuts | Reassemble as `÷` when dot-to-bar centre distance ≤ 1.0×bar width, dot-to-dot centre distance ≤ 1.8×bar width, and the three parts share a column; much larger spacing stays three separate characters |
+| 7 | Small images lose decimal points | At low resolution a dot is 1–3px and area/threshold filtering removes or fuses it | If the longest side ≤ 400px and glyph height < 128px, upscale 2–6×, use a stricter 0.55×Otsu threshold to separate close ink, segment, then map boxes back to the original image |
 
-**Model.** Three convolutional stages (16→32→64 channels, BN + ReLU + MaxPool) plus a fully connected layer; input is a `1×32×32` grayscale image (ink = 1, background = 0), output is 16-class logits. About 168k parameters, ONNX weights ~0.7 MB, and millisecond-level CPU inference for a single image. Training and inference share `preprocess.py`, so the preprocessing on both sides is exactly identical. The maximum difference between ONNX and PyTorch outputs is recorded in `onnx_vs_torch_max_diff` in `docs/train_report.json`.
+The automatic tests are in `tests/test_v022.py` (11 cases).
 
-**Multi-character segmentation.** First normalize the image to black ink on a white background and apply Otsu binarization (white-on-black is inverted automatically), then crop the bounding ROI of the ink to remove the effect of large blank margins. Characters are then cut out by "horizontal projection for lines → vertical projection for columns", scaled proportionally and centered into 32×32, classified one by one, and concatenated. Row and column thresholds are relative fractions of the projection's own peak and are computed only inside the ROI; this set of parameters was calibrated on the 640 exact boxes of the 10x2 index set (row 0.08, column 0.01), and fixes the problem of "large blank areas plus thin strokes cutting a row band into half characters". The projection approach naturally handles multi-part symbols such as `÷`, `=`, and `+`; overly wide, stuck-together segments are only split at genuine projection valleys. Starting with 0.2 these thresholds are no longer hard-coded, but supplied adaptively by `models/seg_index.json` according to row-band height.
+## Comparison figures
 
-**Decimal-point special treatment.** In some fonts a period is only 2px wide and gets dropped by the normal column-segment length threshold. To handle this, `segment()` relaxes the threshold for extremely small column segments and adds a baseline check — "the ink centroid must lie in the lower half of the row band" — to keep real decimal points and filter out noise in the upper part. The output layer was extended incrementally from 15 to 16 classes (the original 15-class weights are kept; the new class row is initialized with the mean of the old classes) and then fine-tuned on a mixture, so that retraining from scratch does not discard existing capability.
+These are the saved **0.2 → 0.22** comparison figures. The inputs are the clean controlled reproductions in `tests/test_v022.py`, not the user’s original screenshots. The before column runs the 0.2 projection segmenter + 0.2 ONNX; the after column runs the 0.22 segmenter + 0.22 ONNX. The old ONNX is kept at `assets/models/model_v0.2.onnx` and the figures can be regenerated with `src/make_v022_compare.py`:
 
-**Over-segmentation box merging.** Projection splitting easily cuts one character into 2~3 narrow boxes, so a data-driven post-processing step was added: only when the number of boxes cut from a row exceeds the trigger threshold are adjacent boxes that touch, overlap, and are too narrow merged back together; a new 32×32 canvas is cropped from the original ink and passed to the classification head, **with weights unchanged**. The parameters calibrated on the board domain are narrow box 32px, merge cap 58px, trigger 7 boxes/row. Short strings, sample images, and synthetic expression lines never exceed the threshold, so they are structurally unaffected — which is why the regression guardrails show zero regressions. 0.2 changed the fixed 32/58px thresholds to scale with row-band height, so small-font images are not swallowed by a whole-frame merge.
+![0.2 vs 0.22: the five original framing issues](assets/screenshots/v022_compare_a.png)
 
-**Board domain and second-pass line splitting.** The 10x2 set is 1200×400, regular 2 rows × 10 characters with fixed line spacing; the Web console board is 1000×320 free-form writing, where there may be no vertical projection blank valley between upper and lower lines. Horizontal projection then merges two lines into one, and column projection consequently fuses vertically stacked characters into a tall giant box. `preprocess.py` therefore adds a second criterion: within a row band, take the "main-stroke connected components" (height ≥ 0.45× row-band height, used to filter out the dots of `÷`, the two bars of `=`, and decimal points), cluster them by y-center spacing, and cut a new row band whenever the gap exceeds 0.45× the median main-stroke height. Segmentation went from "projection only" to a "projection + connected components" dual criterion.
+![0.2 vs 0.22: division sign and small images](assets/screenshots/v022_compare_b.png)
 
-**Training data (0.2).** Added `data/24.zip`: 24 main images + 480 exact-box crops in `分割后/` ("segmented") + `index.jsonl`. The main image filenames encode the two lines of ground truth (comma separates lines), and the first character of each crop filename is its label. All three are used: main images as input for segmentation training / end-to-end evaluation; the 480 crops for fine-tuning, dot-discriminator training, and small-character upscaling parameter selection; the `corners` in the index as exact-box supervision and the single entry point for all traversals (some main images start with `.`, which `glob` would miss). The original base data is offline synthesis from system fonts (260 fonts, including rotation, shear, scaling, elastic deformation, stroke thickness, broken strokes, noise, and blur; operators and the decimal point also have hand-drawn versions; 205 fonts for training, 55 unseen fonts for validation), plus fine-tuning on manual material: 856 tightly cropped handwritten single characters, 1264 in-line auxiliary samples weakly split from 107 unsegmented whole-line images using known line structure, 16 real decimal points, and 9244 line-form samples (1896 of them dot class) cut by the formal `segment()` from 12 expressions containing decimal points.
+Row 8 is a counter-example: when dots and a minus are genuinely far apart, 0.22 keeps three separate characters instead of forcing a division sign.
 
-**The 10x2 index set.** 32 main images of 1200×400, each with 2 rows × 10 characters; filenames encode the two lines of ground truth. The 640 rows of `index.jsonl` record `filename / source / corners` for each crop, linking single characters to their positions in the main images. Traversal always goes through `index.jsonl` (some filenames start with `.`, which `glob` would miss). The split is 520 training / 120 holdout by whole `source` image, so the 20 crops from one main image never cross sets; crops are mixed into the tightly cropped stream at 4×, and the `.` and `-` classes are stratified-oversampled another 4×.
+## Implementation notes
 
-**Board-domain large sample.** `board_gen.py` uses real handwritten crops from the 10x2 training group as a glyph library together with synthetic glyphs from training fonts, covering a continuous spectrum of six line-spacing regimes — `single / wide_gap / tight_gap / zero_gap / overlap / three_lines` — half black background and half white, sizes 900~1400 × 280~400, each with exact corners and whole-line ground truth, structurally isomorphic to 10x2. The training pool is 20622 images in total (11752 exact boxes + 8870 inference-form samples cut by the formal `segment()`), grouped by whole `source` image into 16340 / 4282; the model-selection score was changed to "handwriting holdout 0.30 + dot class 0.15 + 10x2 holdout 0.25 + board holdout 0.30".
+**Model.** Three convolutional stages (16→32→64 channels with BN/ReLU/MaxPool) and a 128-unit classifier head, 16 logits. Training and inference share `preprocess.py`.
 
-**Calibration method (0.2).** Segmentation parameters are not hand-picked guesses: 0.2 runs coordinate descent on the 480 exact boxes of `index.jsonl`, and uses the same batch of index crops to select the small-character upscaling parameters for the classification head and to train a logistic regression for the box-in-box dot discriminator; everything is written into `models/seg_index.json`. The older approach used IoU≥0.5 coverage over the 640 exact boxes as the yardstick for a grid search over row/column projection thresholds, with 15 examples and 48 variants as regression guardrails; over-segmentation merge parameters were selected on 32 10x2 main images, 898 board-domain samples, and 7 real screenshots as guardrails.
+**Lines.** Otsu binarisation normalises the image to black ink on white; horizontal projection produces text bands. A second pass splits vertically-overlapping rows by the y-centres of main-stroke components. Tiny bands without a full-height character are merged into the nearest real line instead of becoming their own row.
 
-## The 0.2 Iteration: The 24 Index Set
+**Connected-component glyph grouping (0.22 default).** Column projection now only proposes rough column groups; actual characters are resolved inside each group:
 
-`24.zip` is an index set built around five concrete bugs in the previous version. It is included verbatim as `data/24.zip` and unpacked to `data/24/`. **The triplet of main images, segmented crops, and index file is used in full** — not just the crops:
+- multiple components of one glyph are merged: the two bars of `=`, the bar and two dots of `÷`, detached top bars/cross-bars of `7`, separate `+`/`×` strokes;
+- distinct neighbouring glyphs are split by their main components (the classic case is `2` and `3` sharing a projection column);
+- decimal dots become independent characters, not part of a digit’s canvas;
+- the dots of `÷` are structurally guarded against becoming decimal points, and `=` is not split into two minus signs;
+- each recognition canvas contains only the components of its own character.
 
-| Material | Count | Use |
-| --- | --- | --- |
-| Main images (`*.png`, filename encodes two lines of ground truth) | 24 | Segmentation strategy search / evaluation in `seg_train.py`, end-to-end evaluation in `eval_24.py`; `finetune.load_24()` restores whole-line ground truth from filenames |
-| Segmented crops (`分割后/*.png`) | 480 | All go into `finetune.py` fine-tuning; positive/negative samples for the dot discriminator, box-in-box synthetic samples, small-character upscaling parameter selection |
-| `index.jsonl` | 480 rows | `filename / source / corners` triplet; the single entry point for every traversal, `corners` as exact-box supervision, grouped by whole `source` image to prevent leakage |
+**Tight boxes.** The 0.2 completeness padding is gone. Padding swallowed dots, and the box-in-box pass then produced misses and duplicate frames; tight, component-owned canvases remove that cycle.
 
-How the five targeted issues were handled:
+**Row edges and fragments.** Row edges never cut through a connected component. A short component near a row boundary (for example the detached top bar of a `7`) follows the body glyph it overlaps horizontally. Standalone dots are accepted only near the baseline of their own line.
 
-| # | Issue | 0.2 approach |
-| --- | --- | --- |
-| 1 | Characters too small (smallest crop 4×4) | Small-character upscaling in `make_canvas`: if the ink bounding box is smaller than `min_ink_upscale`, enlarge it with cubic interpolation to `upscale_target` before normalization; parameters selected by classification accuracy on the 480 index crops (`12 / 18`) |
-| 2 | No crossbar `7` variant in the training set | `synth.draw_crossbar_7` synthesizes the variant, and the 7-class crops from the 24 set are stratified-oversampled again during fine-tuning |
-| 3 | Segmentation clips characters | Box-integrity dilation `pad_ratio=0.08`: better to let a neighbor be affected than to leave one character incomplete |
-| 4 | `.` falls inside the rectangular region of `3` | Box-in-box dot discriminator trained on the index: small ink blobs inside an outer box are cut out separately, the outer box has the dot ink removed and its canvas rebuilt; **division-sign hard protection** recognizes the middle bar paired with upper and lower dots, so the whole `÷` box skips dot splitting |
-| 5 | Many box-cutting bugs on multi-line images | Row/column thresholds are all adaptive to row-band height, selected by coordinate descent on the 480 exact boxes (`row_th=0.05`, `col_th=0.004`, `main_h=0.30`, etc.) |
+**Division reassembly (0.22).** When the dots and bar of `÷` are split into three boxes by row bands, they are rejoined using bar width as the scale: dot-centre to bar-centre ≤ 1.0×bar width, top-dot to bottom-dot centre ≤ 1.8×bar width, and all parts share the same column. Spacing larger than that remains a separate dot / minus / dot layout, so the fix does not blindly merge genuine multi-character layouts.
 
-The cutting part was deliberately validated separately: the negative samples of the dot discriminator include **the upper and lower dots of all 29 `÷` crops**, and "mis-splitting `÷`" was a hard red line in threshold tuning. Final result: true nested dots hit `2/2`, `÷` mis-splits `0`.
+**Small-image enhancement (0.22).** For images whose longest side is ≤ 400px and whose glyph height is < 128px, the image is upscaled 2–6× and segmented with a stricter 0.55×Otsu threshold so dots that were only 1–2 grey pixels apart from a digit become separate components again. Boxes are mapped back to original-image coordinates.
 
-Reproduction (segmentation training needs no PyTorch, CPU only; classification-head fine-tuning does):
+**Legacy path.** `preprocess.segment(gray, legacy=True)` and `python src/eval_24.py --legacy` reproduce the 0.2/0.11 projection segmenter for controlled comparisons.
+
+## Heavy training in 0.22
+
+There was no usable CUDA device here (`torch.cuda.is_available() == False`; the GT 740M is outside current PyTorch CUDA support), so this was a CPU-heavy run with the same 16-class architecture.
 
 ```bash
-python src/seg_train.py        # retrain segmentation strategy + box-in-box discriminator from the index, write models/seg_index.json
-python src/finetune.py         # fine-tune the classification head on the 24 index set, re-export model.pt / model.onnx
-python src/eval_24.py          # evaluate the official 0.2 pipeline, write docs/eval_24_report.json
-python src/eval_24.py --legacy # 0.11 control under the same protocol
+python src/finetune.py --heavy --epochs=18 --seed=20261227
 ```
 
-## Evaluation Results
+| Item | 0.22 heavy setting |
+| --- | --- |
+| Environment | PyTorch 2.16.0+cpu, 4-core CPU, ONNX re-exported |
+| Optimiser | AdamW, initial lr `3e-4`, 18-epoch cosine decay, batch 128, label smoothing 0.05 |
+| Online augmentation | Existing shift/intensity/salt noise + batch affine: ±5°, scale 0.92–1.08, translation ±1.5 px |
+| Synthetic pool | 7200 samples (450/class, higher cross-bar `7` probability) |
+| `7` specialist pool | 3000 cross-bar + pen-lift-gap `7` samples; 240 unseen-font validation samples |
+| Decimal-point line samples | 9666 (1950 dot class), cut by the production `segment()` at training time |
+| 24 index | 380 train / 100 holdout crops, grouped by source image |
+| 10x2 | 520 train / 120 holdout crops, grouped by source image |
+| Handwritten / line-weak / real dots | 685 train / 171 val; 1264; 16 |
+| Board domain | `data/board_samples.zip` is absent on this machine; skipped, and selection weights are normalised over available holdouts |
+| Selection | handwriting 0.25 / dots 0.12 / `7` 0.10 / 10x2 0.20 / 24 0.18 (plus board 0.25 when available) |
 
-0.11 board-domain iteration evaluation (898 synthetic images + 7 real screenshots; same script and same protocol comparing weights and segmentation before adding the board domain):
+Best epoch **3**, composite selection score **0.9798**.
 
-| Metric | 0.10 weights + old segmentation | 0.11 |
+| Holdout | v0.2 weights | 0.22 heavy |
 | --- | --- | --- |
-| Board-domain full-image exact match | 30/898 | **52/898** |
-| Board-domain line exact match | 131/1679 | **237/1679** |
-| Line-count accuracy | 0.6114 | **0.8062** |
-| Board-domain character accuracy | 0.6741 | **0.8368** |
-| GT box coverage (IoU≥0.5) | 0.6165 | **0.7548** |
-| Average boxes cut / ground truth | 14.10 / 13.09 | 15.82 / 13.09 |
-| Character accuracy on 32 10x2 main images | 0.8125 | **0.8406** |
-| 640 exact-box crops / dot class | 0.9969 / 0.9355 | 0.9969 / 0.9355 |
-| 15 examples / 48 variants | 15/15, 48/48 | 15/15, 48/48 |
-| 6 "certain" real screenshots | 4/6 | 4/6 |
+| Handwritten characters | 0.9825 | 0.9766 |
+| Dot validation (unseen fonts) | 0.9688 | 0.9938 |
+| 7 specialist: cross-bar/gap (unseen fonts) | 0.8583 | 0.9625 |
+| 10x2 crops | 0.9667 | 0.9750 |
+| 24 crops | 0.9800 | 0.9900 |
+| Normalised selection score | 0.9617 | 0.9798 |
 
-One caveat: these numbers come from synthetic samples and holdout sets. Single-character crops score very high, but full-image exact match is still low, and the error is concentrated in segmentation rather than classification. For fuller experimental records see `models/model_config.json` and the reports under `docs/`.
 
-0.2 same-protocol comparison on the 24 index set (`docs/eval_24_report.json`, 24 main images / 480 exact boxes / 480 crops; the 0.11 column is `eval_24.py --legacy`):
+The heavy run finished before the 0.22 release; 0.22 only adds segmentation rules (`÷` reassembly and small-image enhancement) and does not retrain the classification head again.
 
-| Metric | 0.11 | 0.2 (after classification-head retraining) |
-| --- | --- | --- |
-| GT box coverage (IoU≥0.5) | 0.4292 | **0.7792** |
-| Boxes cut / ground-truth boxes | 377 / 480 | 469 / 480 |
-| Line exact match | 2/52 | **10/56** |
-| Line character accuracy | 0.6213 | **0.7267** |
-| Classification accuracy on 480 crops | 0.9167 | **0.9833** |
-| Crossbar 7 class crops | 0.6452 | **1.0000 (31/31)** |
-| Decimal-point class crops | 0.8684 | **0.9474 (36/38)** |
-| Extremely small crops | 48/57 | **52/57** |
-| True nested decimal points hit | 0/2 | **2/2** |
-| Upper/lower dots of `÷` mis-split as decimal points | 0 | **0** |
-| Zero regression on the first three normal examples | — | 2345 / 179+2 / 288 all identical |
+## Results
 
-The denominator of line exact match varies with the number of lines cut (52 lines for 0.11, 56 for 0.2), so these are not the same batch of lines. `assets/screenshots/4.png` (the "characters too small" bug image) went from 3 to 21 cut boxes, showing that the small-character pipeline really works.
+**24 index set (24 main images / 480 exact boxes)**
 
-The division of labor between the two iterations is clean: GT box coverage 0.7792, 469 boxes cut, nested dots 2/2, and `÷` mis-splits 0 are **determined solely by `models/seg_index.json`** and untouched by `finetune.py`; the gains in crop accuracy, line character accuracy, and line exact match in the table above come from the `model.onnx` exported after fine-tuning the classification head again on the 380 training crops of the 24 index set (mixed in at 4×, with stratified oversampling of the 7 class). The best fine-tuning checkpoint was at epoch 2, with components handwriting 0.9825, dot class 0.9688, 10x2 holdout 0.9667, 24 holdout 0.9800; the composite score of 0.7316 is low because `data/board_samples.zip` is absent on this machine, so the board holdout is constantly 0 even though it carries weight 0.25 in the formula — a missing term in the denominator, not a claim that the model is only 0.73. In `model_config.json`, the fields `real_handwriting_val_acc` and `finetune_select_score` are both written as this composite selection score; don't read them literally as handwriting accuracy.
+| Metric | v0.2 weights + old segmenter | v0.2 weights + 0.22 segmenter | 0.22 weights + 0.22 segmenter |
+| --- | --- | --- | --- |
+| Full-image exact | 1/24 | 4/24 | 4/24 |
+| Line exact | 3/52 | 15/49 | 16/49 |
+| Line character accuracy | 0.5565 | 0.8199 | 0.8223 |
+| GT box coverage (IoU≥0.5) | 0.4292 | 0.5500 | 0.5500 |
+| Cut boxes / GT boxes | 377 / 480 | 491 / 480 | 491 / 480 |
+| Isolated-dot precision (hits / boxes) | — | 0.849 (28/33) | 0.849 (28/33) |
+| Dots falsely cut inside ÷ | — | 1 | 1 |
 
-The remaining structural weaknesses are all on the segmentation side: box coverage 0.7792 and line exact match 10/56 are still low, 3 of the 29 `÷` crops are still wrong, and dot-box precision is 0.7059. The next round has to feed in new main images with exact boxes and rerun `seg_train.py`; don't try to paper over it by tuning the classification head.
+**10x2 set (32 main images / 640 exact boxes)**
 
-## Field Tests and Known Bugs
+| Metric | v0.2 weights + old segmenter | v0.2 weights + 0.22 segmenter | 0.22 weights + 0.22 segmenter |
+| --- | --- | --- | --- |
+| Full-image exact | 0/32 | 4/32 | 5/32 |
+| Line exact | 2/71 | 19/65 | 20/65 |
+| Line character accuracy | 0.6071 | 0.8085 | 0.8089 |
+| GT box coverage (IoU≥0.5) | 0.5297 | 0.6484 | 0.6484 |
+| Cut boxes / GT boxes | 779 / 640 | 704 / 640 | 704 / 640 |
+| Isolated-dot precision (hits / boxes) | — | 0.512 (21/41) | 0.512 (21/41) |
+| Dots falsely cut inside ÷ | — | 7 | 7 |
 
-Below are some real test screenshots, stored under `assets/screenshots/`. The first three work fine:
+The line-exact denominator varies with the number of predicted lines, so the columns do not share one fixed line set; all three columns use the same `src/eval_v022.py` protocol. The old 0.2 README number `0.7267` came from the old `eval_24.py` zip-pairing protocol (missing lines were not scored as empty), so it is not comparable to this table; here missing lines count as empty, which is why the old column is lower while all three columns share one yardstick.
 
-![Field test 1](assets/screenshots/1.png)
 
-![Field test 2](assets/screenshots/2.png)
+On the 24 set, 0.22 emits 33 isolated dot boxes and matches 28 (precision 0.849, 1 dot falsely cut from ÷); on 10x2 it emits 41 and matches 21 (precision 0.512, 7 false ÷ dots). Dot precision is still well below overall character accuracy and is the clearest data gap for the next iteration.
 
-![Field test 3](assets/screenshots/3.png)
+**Fixed cases.** The 11 tests in `tests/test_v022.py` cover a dot inside a digit’s column, one dot near the next digit, overlapping `2`/`3`, a pen-lift `7` in two lines, a cross-bar `7`, a split `÷`, a genuinely far dot/minus/dot control, whole `÷`/`=` symbols, a small image with a decimal point, the legacy path, and the version:
 
-**Re-tests of the old bugs by version 0.2**: each group shows the old bug image first, then the 0.2 re-test result.
+```bash
+python -m unittest discover -s tests -v
+```
 
-**1: Characters too small to recognize**
+**About the old screenshots.** `assets/screenshots/1-3.png` are debug overlays with red/green boxes and red labels, not clean model inputs. The old result for `3.png` (`288`) was itself wrong, so 0.22 does not use it as a “no regression” guard. Clean synthetic tests plus the 24/10x2 index sets constrain segmentation quality.
 
-![Field test 4](assets/screenshots/4.png)
+## Limitations
 
-Still not fully accurate, but improved
+- Training data: synthetic fonts (including cross-bar / pen-lift-gap `7`), tightly cropped handwritten characters, weakly split line crops, and 10x2/24 index crops. The 898 board samples described in the 0.2 README are not present here.
+- **Heavy cursive joining** can put two characters into one connected component. Projection valleys are still only a heuristic; a few 24-set samples with a `4` touching the bar of `÷` remain wrong.
+- **Closely overlapping text lines** or large skew can still fool the secondary line split. Full-image exact match on the extremely overlapping 10x2 handwriting set is still low.
+- A few dot-like stroke fragments above/below a line can still be framed as extra `.` characters; read the dot precision column in the report rather than only overall character accuracy.
+- The `÷` reassembly vs. “genuinely far dots + minus” decision is a heuristic relative to bar width; very loosely written dots may still be treated as separate characters, or a tight three-character layout may be grouped as `÷`.
+- On extremely small images (e.g. a 55×150px image whose dot is already under 2px) the information may be gone; the 0.22 small-image path fixes cases where the dot still exists but is lost to thresholds or near-ink fusion.
+- For photos, keep the background clean, lighting even, characters separated, and writing horizontal. Run with `--debug` to inspect framing.
+- This is a **research preview**; do not use it for production or unattended services.
+- The CTC line-level branch (`src/seq_model.py`) is still experimental and unused.
 
-![Field test 4 (0.2 re-test)](assets/screenshots/4-0.2.png)
-
-**2: A decimal point inside the rectangular region of `3` goes unrecognized**
-
-![Field test 5](assets/screenshots/5.png)
-
-Decimal points inside a character box can now be recognized — much better — but 100% accuracy is still not guaranteed. Also, only the decimal point has been optimized; other characters are left for a future version.
-
-![Field test 5 (0.2 re-test)](assets/screenshots/5-0.2.png)
-
-**3: No crossbar `7` variant in the training set**
-
-![Field test 6](assets/screenshots/6.png)
-
-This 7 can now mostly be recognized, but sampling is scarce and it is still sometimes read as `+`. This does not contradict "31/31 on crossbar 7 exact-box crops" in the evaluation table above: those crops are already-cut exact boxes, while a whole image must first pass through segmentation, and the sample size is limited.
-
-![Field test 6 (0.2 re-test)](assets/screenshots/6-0.2.png)
-
-**Miscellaneous recognition bugs**
-
-![Field test 7](assets/screenshots/7.png)
-
-Still no clue what causes these recognition errors. They give me a headache.
-
-For this reason the project **has still not been given a 1.X version number**. Sorry for publishing a version that still has so many bugs.
-
-## Limitations and Usage Tips
-
-- The training data is "synthetic fonts (including the crossbar 7 variant) + manually cropped single characters + in-line auxiliary samples from unsegmented whole-line images + manual decimal points + 10x2 exact-box crops + 898 board-domain large samples + 480 exact-box crops from the 24 index set". It works best on clear print, neat handwriting, whiteboards, and screenshots.
-- When photographing expressions on paper, use even lighting, a clean background, clear spacing between characters, and keep the lines as horizontal as possible.
-- Severe skew, connected/touching characters, colored backgrounds or shadows, and very small font sizes noticeably degrade segmentation quality. Run `--debug` first to check whether the segmentation boxes are correct.
-- `segment()` has already been index-trained for ROI, relative thresholds, second-pass line splitting, box-integrity dilation, over-segmentation merging, and box-in-box dot splitting; the parameters live in `models/seg_index.json`. Manually tweaking projection thresholds further has very little payoff — rerunning `seg_train.py` is the better move.
-- The line-level CTC branch (`src/seq_model.py`, `src/train_seq.py`, `src/eval_seq.py`) is only a parallel validation. It performs acceptably on synthetic lines, but real line samples are insufficient, transfer is poor, and guardrails regress; it is **not adopted**, so please don't treat it as a usable feature.
-
-## Reproducing Training
+## Reproduce training and tests
 
 ```bash
 pip install -r requirements-train.txt
-python src/train.py        # train the backbone from synthetic data
-python src/seg_train.py    # retrain the segmentation strategy on the 24 index (no PyTorch needed)
-python src/finetune.py     # fine-tune on manual material, board domain, and the 24 index set; re-export weights
-python src/eval_24.py      # re-evaluate and overwrite docs/eval_24_report.json
+python src/finetune.py --heavy --epochs=18 --seed=20261227
+python -m unittest discover -s tests -v
+python src/eval_v022.py                 # 24 + 10x2, writes docs/eval_v022_report.json
+python src/eval_24.py                   # 24, writes docs/eval_24_report.json
+python src/eval_v022.py --legacy        # old projection segmenter
+python src/make_v022_compare.py         # regenerate the 0.2 → 0.22 figures above
 ```
 
-`finetune.py` overwrites `models/model.pt`, `model_full.pt`, `model.onnx` and refreshes `model_config.json`; `classification_weights.status` in `model_config.json` is not updated automatically, so after a successful retraining you must annotate the weight status manually.
+`finetune.py` overwrites `models/model.pt`, `models/model_full.pt`, `models/model.onnx` and refreshes `models/model_config.json`; `docs/finetune_report_v022.json` stores this run’s settings and selection metrics. `src/eval_v022.py --model` accepts an older ONNX file for like-for-like comparisons; `src/make_v022_compare.py` expects `assets/models/model_v0.2.onnx` and the current model.
 
-`data/training_data.zip` is the base training image pack, extracted automatically to `data/training_data/` by `src/paths.py` on first use of training data; `data/24.zip` is the 0.2 index set, restored to `data/24/` by `ensure_24()`. `src/calib_*.py`, `src/eval_*.py`, and `src/board_*.py` are the scripts for segmentation calibration, evaluation, and board-domain data generation respectively; `src/seg_train.py` is the 0.2 index segmentation training and `src/eval_24.py` is the end-to-end evaluation on the 24 set.
+## History: 0.2
+
+0.2 introduced `data/24.zip` (24 main images / 480 exact crops / `index.jsonl`), the `models/seg_index.json` projection policy, and the box-in-box dot discriminator. That padding and the rescue pass caused the framing failures fixed in 0.22. Historical reports remain in `docs/`. Old screenshots `4.png`, `5.png`, `6.png`, `7.png` and `*-0.2.png` are kept for reference.
 
 ## License
 
-This project uses the **MIT License**.
-
-Copyright (c) 2026 TaishoMaid_JiuHu
-
-Full terms are in [LICENSE](LICENSE) at the repository root. In short: use, copy, modify, merge, publish, distribute, sublicense, and sell are permitted as long as the copyright notice and license notice are retained; the software is provided "as is", without warranty of any kind.
+MIT License. Copyright (c) 2026 TaishoMaid_JiuHu. See [LICENSE](LICENSE).

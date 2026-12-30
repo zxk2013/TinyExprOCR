@@ -1,0 +1,39 @@
+{
+  "version": "0.22",
+  "mode": "heavy",
+  "seed": 20261227,
+  "epochs": 18,
+  "lr": 0.0003,
+  "best_epoch": 3,
+  "select_score": 0.9798,
+  "metrics": {
+    "hand_val": 0.9766,
+    "dot_val": 0.9938,
+    "ten_x_two": 0.975,
+    "board": 0.0,
+    "dataset_24": 0.99,
+    "hard7": 0.9625
+  },
+  "train_samples": {
+    "handwritten": 685,
+    "line_weak": 1264,
+    "dot_real": 16,
+    "synth": 7200,
+    "hard7": 3000,
+    "dot_line": 9666,
+    "ten_x_two": 640,
+    "dataset_24": 480,
+    "board": 0
+  },
+  "holdout_samples": {
+    "handwritten": 171,
+    "dot": 160,
+    "ten_x_two": 120,
+    "dataset_24": 100,
+    "board": 0,
+    "hard7": 240
+  },
+  "select_weights": "手写0.25 / 点类0.12 / 7专项0.10 / 10x2 0.20 / 画板0.25 / 24 0.18（按实际存在项归一）",
+  "note": "0.22 heavy：CPU-only 重训；模型权重为本次 heavy 检查点，0.22 仅追加分割修复（÷重组、小图增强）。",
+  "segmentation_version": "0.22"
+}

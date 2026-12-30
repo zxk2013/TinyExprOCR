@@ -3,7 +3,20 @@
 训练脚本 train.py / finetune.py 与部署脚本 demo.py 都引用本文件，保证训练/推理完全一致。
 输入约定：白底黑字（背景亮、墨迹暗）；墨迹在内部一律用 1.0 表示。
 
-0.2 迭代（对应 24.zip 索引集合的五个针对性问题）：
+0.22 分割（默认，segment(new)）:
+  * 连通域组分字：先按连通域识别笔画部件，再合并同一字符的部件、拆开共用列范围
+    的不同字符；小数点和除号上下点单独处理，绝不把邻字墨迹切进识别 canvas。
+  * 字符框紧贴真实墨迹：去掉 0.2 的 completeness 膨胀，根治「小数点被数字框吞掉」
+    后又靠框中框判别器补救带来的漏检/重复框。
+  * 行边界不再切穿连通域；靠近行界的断笔部件（7 的顶横、横线、小数点）按同列
+    主笔画归属，修掉「一个 7 被切成 7 + 1 / - + -」。
+  * ÷ 结构重组：被行带拆开的上点/横线/下点，按「点-横线中心距 ≤ 1.0×横线宽」
+    重新合成 ÷；只有行距/字符间距明显更大时才保留为两个小数点和减号。
+  * 小图增强：最长边 ≤ 400px 且字高 < 128px 的低分辨率图，先放大 2~6 倍并用
+    0.55×Otsu 的严格阈值分离粘连，再切字；框会除回原图坐标。
+  * legacy=True 保留 0.2/0.11 投影分割，用于回归对照与复现旧评测。
+
+0.2 迭代（旧版投影分割，对应 24.zip 索引集合的五个针对性问题）：
   1. make_canvas 增加「小字上采样」：几像素×几像素的裁剪先放大到合适大小再进模型。
   3. segment 的框完整性扩张由索引策略给出：宁可波及邻字，也要框完整一个字符。
   4. 框中框切分：落在别的字符矩形内的小数点，用索引训练的点判别器单独切出，
@@ -359,8 +372,8 @@ def _nested_dots(ink, cells, p, dot):
     return sorted(out, key=lambda c: (c['line'], c['box'][0], c['box'][1]))
 
 
-def segment(gray: np.ndarray, policy=None, legacy=False):
-    """把整张图（可含多行、多个字符）切成字符画布。
+def _segment_legacy(gray: np.ndarray, policy=None, legacy=False):
+    """0.2/0.11 旧投影分割（legacy 路径）。把整张图切成字符画布。
     返回 list of dict: {line, box:(x0,y0,x1,y1), canvas: 32x32 float32}
 
     采用「墨迹 ROI 裁剪 → 水平投影分行 → 垂直投影分列」，天然兼容 ÷、=、+ 这类多部件符号。
@@ -504,3 +517,632 @@ def segment(gray: np.ndarray, policy=None, legacy=False):
         merged_result += bs
     merged_result = sorted(merged_result, key=lambda c: (c["line"], c["box"][0]))
     return _nested_dots(ink, merged_result, p, dot)
+
+
+# ---------------------------------------------------------------------------
+# 0.22：连通域组分字（默认分割）
+# ---------------------------------------------------------------------------
+class _DSU:
+    def __init__(self, n):
+        self.p = list(range(n))
+
+    def find(self, a):
+        while self.p[a] != a:
+            self.p[a] = self.p[self.p[a]]
+            a = self.p[a]
+        return a
+
+    def union(self, a, b):
+        ra, rb = self.find(a), self.find(b)
+        if ra != rb:
+            self.p[rb] = ra
+
+
+def _v22_gap(a0, a1, b0, b1):
+    return max(0, b0 - a1, a0 - b1)
+
+
+def _v22_ov(a0, a1, b0, b1):
+    return max(0, min(a1, b1) - max(a0, b0))
+
+
+def _v22_bbox(members, ccs):
+    return (min(ccs[i]['x'] for i in members), min(ccs[i]['y'] for i in members),
+            max(ccs[i]['x'] + ccs[i]['w'] for i in members),
+            max(ccs[i]['y'] + ccs[i]['h'] for i in members))
+
+
+def _v22_split_cluster(sub, H, policy):
+    """把一个投影列段拆成完整的字符组，返回每组专属墨迹 mask。
+
+    解决的正是投影法无解的几类情况：
+      * 同一个字符的多个连通域（分离的 7 顶横/横线、= 两横、÷ 横+两点）合成一组；
+      * 列范围重叠但实际独立的字符（例如 1 和 2）按连通域拆开；
+      * 小数点从数字列段里独立出来，数字 canvas 不再带点。
+    """
+    n, lab, st, cent = cv2.connectedComponentsWithStats((sub > 0).astype(np.uint8), 8)
+    ccs = []
+    for i in range(1, n):
+        x, y, w, h, area = [int(v) for v in st[i]]
+        if area < 4 or max(w, h) < 3:
+            continue
+        ccs.append(dict(id=len(ccs), label=i, x=x, y=y, w=w, h=h, area=area,
+                        cx=float(cent[i][0]), cy=float(cent[i][1])))
+    if not ccs:
+        return []
+
+    def is_dot(c):
+        m = max(c['w'], c['h'])
+        if m > 0.30 * H or m < 2:
+            return False
+        aspect = c['w'] / max(c['h'], 1)
+        solid = c['area'] / max(c['w'] * c['h'], 1)
+        return 0.40 <= aspect <= 2.5 and solid >= 0.42 and c['area'] >= 4
+
+    for c in ccs:
+        c['dot'] = is_dot(c)
+        c['body'] = (not c['dot']) and c['h'] >= 0.48 * H
+
+    # 1) 同一字符被抬笔分开的高笔画（8 的上下圈、断开的 7 竖撇）：
+    #    只有 x 中心几乎重合时才合并，避免把相邻的 1 和 2 并成一个字。
+    uf = _DSU(len(ccs))
+    bodies = [i for i, c in enumerate(ccs) if c['body']]
+    for ii, i in enumerate(bodies):
+        a = ccs[i]
+        for j in bodies[ii + 1:]:
+            b = ccs[j]
+            if _v22_gap(a['y'], a['y'] + a['h'], b['y'], b['y'] + b['h']) > 0.10 * H:
+                continue
+            dx = abs(a['cx'] - b['cx'])
+            ovx = _v22_ov(a['x'], a['x'] + a['w'], b['x'], b['x'] + b['w'])
+            if dx > 0.32 * max(a['w'], b['w']):
+                continue
+            if ovx <= 0 and dx > 0.10 * H:
+                continue
+            if max(a['x'] + a['w'], b['x'] + b['w']) - min(a['x'], b['x']) > 1.05 * H:
+                continue
+            uf.union(i, j)
+    seed_groups = {}
+    for i in bodies:
+        seed_groups.setdefault(uf.find(i), []).append(i)
+    groups = [dict(members=list(v), units=len(v)) for v in seed_groups.values()]
+    for g in groups:
+        g['box'] = _v22_bbox(g['members'], ccs)
+
+    # 2) 无高笔画的小部件：先按同列邻域组合（= 两横、+ 的横竖、断笔顶横）。
+    pieces = [i for i, c in enumerate(ccs) if not c['dot'] and not c['body']]
+
+    def wide_bar(c):
+        return c['w'] >= 1.8 * max(c['h'], 1) and c['w'] >= 0.22 * H
+
+    puf = _DSU(len(ccs))
+    for ii, i in enumerate(pieces):
+        a = ccs[i]
+        for j in pieces[ii + 1:]:
+            b = ccs[j]
+            vgap = _v22_gap(a['y'], a['y'] + a['h'], b['y'], b['y'] + b['h'])
+            max_vgap = 0.22 * H
+            if wide_bar(a) and wide_bar(b):
+                # 等号两横可以分得很开；两横 x 重叠且宽度相近时仍属同一符号。
+                if abs(a['w'] - b['w']) <= 0.45 * max(a['w'], b['w']):
+                    max_vgap = 0.42 * H
+            if vgap > max_vgap:
+                continue
+            ovx = _v22_ov(a['x'], a['x'] + a['w'], b['x'], b['x'] + b['w'])
+            dx = abs(a['cx'] - b['cx'])
+            if ovx <= 0 and dx > 0.12 * H:
+                continue
+            if max(a['x'] + a['w'], b['x'] + b['w']) - min(a['x'], b['x']) > 0.9 * H:
+                continue
+            if max(a['y'] + a['h'], b['y'] + b['h']) - min(a['y'], b['y']) > 0.9 * H:
+                continue
+            puf.union(i, j)
+    piece_groups = {}
+    for i in pieces:
+        piece_groups.setdefault(puf.find(i), []).append(i)
+    for members in piece_groups.values():
+        groups.append(dict(members=list(members), units=0))
+    for g in groups:
+        g['box'] = _v22_bbox(g['members'], ccs)
+        g['guarded'] = False
+
+    # 3) 两横等号：保持独立，不吸附到旁边的数字。
+    for g in groups:
+        if g['units']:
+            continue
+        bars = [ccs[i] for i in g['members'] if wide_bar(ccs[i])]
+        if len(bars) >= 2 and all(abs(bars[0]['w'] - b['w']) <= 0.5 * max(bars[0]['w'], b['w'])
+                                  for b in bars[1:]):
+            g['guarded'] = True
+
+    # 4) 除号：横线 + 正上方一点 + 正下方一点。必须在「吸附到数字」之前识别，
+    #    否则紧挨着 4 的 ÷ 横线会被算进 4。
+    guard_dots = set()
+    for g in groups:
+        if g['units']:
+            continue
+        x0, y0, x1, y1 = g['box']
+        if x1 - x0 < 2.0 * max(1, y1 - y0) or y1 - y0 > 0.42 * H:
+            continue
+        bcx, bcy = (x0 + x1) / 2, (y0 + y1) / 2
+        above, below = [], []
+        for i, c in enumerate(ccs):
+            if not c['dot'] or i in guard_dots:
+                continue
+            if abs(c['cx'] - bcx) > max(0.35 * (x1 - x0), 0.16 * H):
+                continue
+            d = c['cy'] - bcy
+            if 0.08 * H <= d <= 0.55 * H:
+                below.append(i)
+            elif -0.55 * H <= d <= -0.08 * H:
+                above.append(i)
+        if above and below:
+            da = min(above, key=lambda i: abs(ccs[i]['cy'] - bcy))
+            db = min(below, key=lambda i: abs(ccs[i]['cy'] - bcy))
+            g['members'] += [da, db]
+            guard_dots.update([da, db])
+            g['guarded'] = True
+            g['box'] = _v22_bbox(g['members'], ccs)
+
+    # 5) 把断笔顶横/横线/分离笔画吸附到同列主笔画；横杠只有中心落在主笔画
+    #    列范围内才吸附，独立减号/等号保持自己的框。
+    seeds = [g for g in groups if g['units'] > 0]
+    loose = [g for g in groups if g['units'] == 0 and not g['guarded']]
+    for g in loose:
+        x0, y0, x1, y1 = g['box']
+        if x1 - x0 > 0.85 * H:
+            continue
+        g_is_bar = any(wide_bar(ccs[i]) for i in g['members'])
+        best = None
+        for s in seeds:
+            sx0, sy0, sx1, sy1 = s['box']
+            vgap = _v22_gap(y0, y1, sy0, sy1)
+            ovx = _v22_ov(x0, x1, sx0, sx1)
+            xgap = _v22_gap(x0, x1, sx0, sx1)
+            if g_is_bar:
+                # 7 的顶横 / 横线在与主笔画的列范围内才属于该字；
+                # 数字旁边的减号、等号中心不在主笔画列内，不能被吞掉。
+                if not (sx0 - 0.05 * (sx1 - sx0) <= (x0 + x1) / 2
+                        <= sx1 + 0.05 * (sx1 - sx0)):
+                    continue
+                if y0 > sy1 + 0.02 * H or y1 < sy0 - 0.28 * H:
+                    continue
+                if vgap > 0.25 * H:
+                    continue
+            else:
+                if vgap > 0.22 * H:
+                    continue
+                if ovx <= 0 and xgap > 0.10 * H:
+                    continue
+            if max(sx1, x1) - min(sx0, x0) > 1.15 * max(sx1 - sx0, 0.9 * H):
+                continue
+            cost = xgap + (0 if ovx > 0 else 0.15 * H) + 0.7 * vgap \
+                + 0.15 * abs((x0 + x1) / 2 - (sx0 + sx1) / 2)
+            if best is None or cost < best[0]:
+                best = (cost, s)
+        if best is not None:
+            best[1]['members'] += g['members']
+            g['members'] = []
+    groups = [g for g in groups if g['members']]
+    for g in groups:
+        g['box'] = _v22_bbox(g['members'], ccs)
+
+    # 6) 剩下的点：被主笔画列范围包住的点（例如 4 左下角的小数点）作为
+    #    独立字符放在主笔画之后；不重复、不污染数字 canvas。
+    dot_ids = [i for i, c in enumerate(ccs) if c['dot']]
+    used = set(guard_dots)
+    for i in dot_ids:
+        if i not in used:
+            groups.append(dict(members=[i], units=0))
+    for g in groups:
+        g['box'] = _v22_bbox(g['members'], ccs)
+        g['dot'] = all(ccs[i]['dot'] for i in g['members'])
+        g['body'] = (not g['dot']) and (g['box'][3] - g['box'][1]) >= 0.48 * H
+
+    solids = sorted([g for g in groups if not g['dot']], key=lambda g: g['box'][0])
+    dots = sorted([g for g in groups if g['dot']], key=lambda g: g['box'][0])
+    for d in dots:
+        dx0, dx1 = d['box'][0], d['box'][2]
+        host, best = None, None
+        for h in solids:
+            ov = _v22_ov(dx0, dx1, h['box'][0], h['box'][2])
+            if ov <= 0:
+                continue
+            dist = abs((dx0 + dx1) / 2 - (h['box'][0] + h['box'][2]) / 2)
+            if best is None or dist < best:
+                best, host = dist, h
+        d['_key'] = (host['box'][0] + 0.001 * H) if host is not None else d['box'][0]
+    for g in solids:
+        g['_key'] = g['box'][0]
+    groups = sorted(solids + dots, key=lambda g: (g['_key'], g['box'][0]))
+
+    for g in groups:
+        mask = np.zeros_like(sub)
+        for i in g['members']:
+            mask[lab == ccs[i]['label']] = 255
+        g['mask'] = mask
+    return groups
+
+
+def _segment_v22(gray, policy=None, debug=False):
+    """0.22 默认分割：行投影定大行，连通域组分字 + 除法符号重组。"""
+    p, _ = _resolve_policy(policy, False)
+    ink = ink_mask(gray)
+    h, w = ink.shape
+    ys0, xs0 = np.where(ink > 0)
+    if len(xs0) == 0:
+        return []
+    pad = max(4, int(0.02 * max(h, w)))
+    ry0, ry1 = max(0, ys0.min() - pad), min(h, ys0.max() + 1 + pad)
+    rx0, rx1 = max(0, xs0.min() - pad), min(w, xs0.max() + 1 + pad)
+    roi = ink[ry0:ry1, rx0:rx1]
+    rh, rw = roi.shape
+
+    ncc, lab, st, _ = cv2.connectedComponentsWithStats((roi > 0).astype(np.uint8), 8)
+    comp_h = [st[i, cv2.CC_STAT_HEIGHT] for i in range(1, ncc) if st[i, cv2.CC_STAT_AREA] >= 4]
+    Hg = float(np.percentile(comp_h, 90)) if comp_h else float(rh)
+    Hg = max(Hg, 4.0)
+
+    row_proj = (roi > 0).sum(axis=1)
+    lines = _runs(row_proj > max(1, p['row_th'] * row_proj.max()),
+                  min_len=max(p['row_min_len'], int(p['row_min_ratio'] * rh)),
+                  max_gap=max(2, int(p['row_max_gap_ratio'] * rh)))
+    bands = []
+    if p.get('extra_line_split', 1):
+        for y0, y1 in lines:
+            cuts = _extra_line_cuts(roi[y0:y1], p)
+            edges = [y0] + [y0 + c for c in cuts] + [y1]
+            bands += list(zip(edges[:-1], edges[1:]))
+    else:
+        bands = list(lines)
+
+    def band_hmax(y0, y1):
+        hs = []
+        for i in range(1, ncc):
+            x, y, cw, ch, a = st[i]
+            if ch < 3:
+                continue
+            if min(y1, y + ch) - max(y0, y) > 0.5 * ch:
+                hs.append(ch)
+        return max(hs) if hs else 0
+
+    # 断笔形成的小行带（例如 7 的顶横）没有完整字高，合并到最近的真实行，
+    # 不允许它单独变成一行、多出 '-' 或 '.'。
+    if len(bands) > 1:
+        stats = [(b, band_hmax(*b)) for b in bands]
+        main = [b for b, hm in stats if hm >= 0.50 * Hg]
+        if main and len(main) < len(bands):
+            merged = {b: [] for b in main}
+            for b, hm in stats:
+                if b in merged:
+                    merged[b].append(b)
+                else:
+                    target = min(main, key=lambda mb: _v22_gap(b[0], b[1], mb[0], mb[1]))
+                    merged[target].append(b)
+            bands = []
+            for mb in main:
+                parts = merged[mb]
+                bands.append((min(a for a, _ in parts), max(c for _, c in parts)))
+            bands.sort()
+
+    # 每个连通域只归属一个行带。行界绝不把字形切成两半。
+    band_members = [[] for _ in bands]
+    cc_info = {}
+    for i in range(1, ncc):
+        x, y, cw, ch, a = [int(v) for v in st[i]]
+        if a < 4 or max(cw, ch) < 3:
+            continue
+        m = max(cw, ch)
+        aspect = cw / max(ch, 1)
+        solid = a / max(cw * ch, 1)
+        is_dot = (m <= 0.30 * Hg and 0.40 <= aspect <= 2.5
+                  and solid >= 0.42 and a >= 4)
+        cc_info[i] = dict(x=x, y=y, w=cw, h=ch, a=a, dot=is_dot,
+                          body=(not is_dot) and ch >= 0.45 * Hg)
+        best, best_ov = 0, -1
+        for bi, (b0, b1) in enumerate(bands):
+            ov = min(b1, y + ch) - max(b0, y)
+            if ov > best_ov:
+                best, best_ov = bi, ov
+        band_members[best].append(i)
+
+    # 紧贴行界的短部件（7 顶横等）跟着同列主笔画走，而不是跟着它碰巧
+    # 落入的行带走。这是修「多框笔画」的关键一步。
+    if len(bands) > 1:
+        body_boxes = [[] for _ in bands]
+        for bi, ids in enumerate(band_members):
+            for i in ids:
+                c = cc_info[i]
+                if c['body']:
+                    body_boxes[bi].append((c['x'], c['x'] + c['w'], c['y'],
+                                           c['y'] + c['h'], c['x'] + c['w'] / 2))
+        for i, c in cc_info.items():
+            if c['body'] or c['dot']:
+                continue
+            near = min(min(abs(c['y'] - b0), abs(c['y'] + c['h'] - b0),
+                           abs(c['y'] - b1), abs(c['y'] + c['h'] - b1))
+                       for b0, b1 in bands)
+            if near > 0.18 * Hg:
+                continue
+            own = next(bi for bi, ids in enumerate(band_members) if i in ids)
+            best_bi, best_cost = own, None
+            for bi, boxes in enumerate(body_boxes):
+                if not boxes:
+                    continue
+                if bi != own:
+                    vg = min(_v22_gap(c['y'], c['y'] + c['h'], b[2], b[3]) for b in boxes)
+                    if vg > 0.20 * Hg:
+                        continue
+                else:
+                    vg = 0.0
+                best_ov, best_cd = 0.0, 1e9
+                for bx0, bx1, by0, by1, bcx in boxes:
+                    ov = _v22_ov(c['x'], c['x'] + c['w'], bx0, bx1)
+                    if ov / max(c['w'], 1) > best_ov:
+                        best_ov = ov / max(c['w'], 1)
+                    best_cd = min(best_cd, abs((c['x'] + c['w'] / 2) - bcx))
+                cost = 0.5 * vg + 0.35 * Hg * (1.0 - best_ov) + 0.1 * best_cd
+                if best_cost is None or cost < best_cost:
+                    best_bi, best_cost = bi, cost
+            if best_bi != own:
+                band_members[own].remove(i)
+                band_members[best_bi].append(i)
+
+    result = []
+    for li, (y0, y1) in enumerate(bands):
+        members = band_members[li]
+        if not members:
+            continue
+        band = np.zeros_like(roi)
+        for i in members:
+            band[lab == i] = 255
+        ys, xs = np.where(band > 0)
+        btop, bbot = int(ys.min()), int(ys.max()) + 1
+        bh = max(1, bbot - btop)
+        col_proj = (band > 0).sum(axis=0)
+        cols = _runs(col_proj > max(p['col_min_px'], int(p['col_th'] * bh)),
+                     min_len=max(p['col_min_len'], int(p['col_min_ratio'] * bh)),
+                     max_gap=p['col_max_gap'])
+
+        def seg_h(aa, bb):
+            yy = np.where(band[:, aa:bb] > 0)[0]
+            return (yy.max() - yy.min() + 1) if len(yy) else 0
+
+        small_ok = []
+        for a, b in cols:
+            if b - a >= 3:
+                small_ok.append((a, b)); continue
+            yy, xx = np.where(band[:, a:b] > 0)
+            if len(yy) and yy.mean() > p['small_baseline'] * bh:
+                small_ok.append((a, b))
+        cols = small_ok
+
+        merged = []
+        for a, b in cols:
+            if merged:
+                pa, pb = merged[-1]
+                if a - pb <= max(2, int(p['flat_gap_ratio'] * bh)) \
+                        and seg_h(pa, pb) < p['flat_seg_ratio'] * bh \
+                        and seg_h(a, b) < p['flat_seg_ratio'] * bh:
+                    merged[-1] = (pa, b); continue
+            merged.append((a, b))
+        cols = merged
+
+        widths = [b - a for a, b in cols]
+        med = float(np.median(widths)) if widths else 0
+        if med > 0:
+            split = []
+            for a, b in cols:
+                hh = seg_h(a, b)
+                is_flat = (b - a) > p['wide_ratio'] * max(hh, 1)
+                if b - a > p['wide_ratio'] * med and not is_flat:
+                    proj = (band[:, a:b] > 0).sum(axis=0)
+                    low = proj <= p['split_low']
+                    valleys = _runs(low, min_len=p['valley_min'], max_gap=0)
+                    cuts = [a + (v0 + v1) // 2 for v0, v1 in valleys
+                            if 0.18 * (b - a) < v0 and v1 < 0.82 * (b - a)]
+                    if cuts:
+                        edges = [a] + cuts + [b]
+                        split += list(zip(edges[:-1], edges[1:])); continue
+                split.append((a, b))
+            cols = split
+
+        hline_vals = sorted(st[i, cv2.CC_STAT_HEIGHT] for i in members
+                            if st[i, cv2.CC_STAT_AREA] >= 4)
+        Hline = float(np.percentile(hline_vals, 90)) if hline_vals else float(bh)
+        Hline = max(Hline, 4.0)
+        for a, b in cols:
+            sub = band[:, a:b]
+            groups = _v22_split_cluster(sub, Hline, p)
+            for g in groups:
+                gx0, gy0, gx1, gy1 = g['box']
+                gm = g['mask'][gy0:gy1, gx0:gx1].copy()
+                result.append(dict(
+                    line=li,
+                    box=(int(rx0 + a + gx0), int(ry0 + gy0),
+                         int(rx0 + a + gx1), int(ry0 + gy1)),
+                    canvas=make_canvas(g['mask'], policy=p),
+                    _kind='dot' if g['dot'] else ('body' if g['body'] else 'piece'),
+                    _mask=gm,
+                ))
+
+    result = _v22_group_divisions(result, p)
+    result = _v22_reindex(result)
+
+    # 小数点只应位于本行基线附近。行上方/下方多出来的点状碎屑（抬笔碎点、
+    # 未清理的标签墨迹）不能多出 '.' 框。
+    filtered = []
+    for li in sorted(set(c['line'] for c in result)):
+        line_cells = [c for c in result if c['line'] == li]
+        solids = [c for c in line_cells if c['_kind'] != 'dot']
+        if not solids:
+            filtered += line_cells
+            continue
+        line_h = max(c['box'][3] - c['box'][1] for c in solids)
+        top = min(c['box'][1] for c in solids)
+        bottom = max(c['box'][3] for c in solids)
+        mid = (top + bottom) / 2
+        for c in line_cells:
+            if c['_kind'] == 'dot':
+                cy = (c['box'][1] + c['box'][3]) / 2
+                if cy < mid - 0.05 * line_h or cy > bottom + 0.03 * line_h:
+                    continue
+            filtered.append(c)
+    return _v22_reindex(filtered)
+
+
+def _v22_group_divisions(cells, policy):
+    """把被行带拆开的 ÷（上点 / 横线 / 下点）重新合成一个字符组。
+
+    判据只看**相对间距**：以横线宽度为尺度，点中心到横线中心不得超过
+    1.0×横线宽，两点中心距不得超过 1.8×横线宽；同时三点须在同一列范围。
+    这正好对应「÷ 的上下点应该离横线近；若它是两个小数点加一个减号，
+    行间/字符间距会明显更大」这一约束。行距很大时保持三个独立字符。
+    """
+    if len(cells) < 3:
+        return cells
+    used = set()
+    added = []
+
+    def dims(c):
+        x0, y0, x1, y1 = c['box']
+        return x1 - x0, y1 - y0
+
+    def cxy(c):
+        b = c['box']
+        return (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+
+    def is_dotlike(c):
+        w, h = dims(c)
+        return 0.35 <= w / max(h, 1) <= 2.8
+
+    bars = []
+    for i, c in enumerate(cells):
+        if c.get('_kind') == 'dot':
+            continue
+        w, h = dims(c)
+        if w >= 1.8 * max(h, 1) and w >= 4:
+            bars.append(i)
+
+    for bi in bars:
+        if bi in used:
+            continue
+        bar = cells[bi]
+        bx0, by0, bx1, by1 = bar['box']
+        bw, bh = bx1 - bx0, by1 - by0
+        bcx, bcy = (bx0 + bx1) / 2, (by0 + by1) / 2
+        top_c, bot_c = [], []
+        for j, c in enumerate(cells):
+            if j == bi or j in used or not is_dotlike(c):
+                continue
+            w, h = dims(c)
+            if max(w, h) > 0.45 * bw or max(w, h) < 2:
+                continue
+            cx, cy = cxy(c)
+            if cy <= by0 and abs(cx - bcx) <= max(0.35 * bw, 0.7 * max(w, h)):
+                if bcy - cy <= 1.0 * bw:
+                    top_c.append((bcy - cy, j))
+            elif cy >= by1 and abs(cx - bcx) <= max(0.35 * bw, 0.7 * max(w, h)):
+                if cy - bcy <= 1.0 * bw:
+                    bot_c.append((cy - bcy, j))
+        if not top_c or not bot_c:
+            continue
+        top_c.sort()
+        bot_c.sort()
+        best = None
+        for dt, ti in top_c:
+            for db, bj in bot_c:
+                tcy, bcy2 = cxy(cells[ti])[1], cxy(cells[bj])[1]
+                if abs(bcy2 - tcy) > 1.80 * bw:
+                    continue
+                cost = dt + db + 0.2 * abs(cxy(cells[ti])[0] - cxy(cells[bj])[0])
+                if best is None or cost < best[0]:
+                    best = (cost, ti, bj)
+        if best is None:
+            continue
+        _, ti, bj = best
+        parts = [cells[ti], bar, cells[bj]]
+        used.update([ti, bi, bj])
+        ux0 = min(c['box'][0] for c in parts)
+        uy0 = min(c['box'][1] for c in parts)
+        ux1 = max(c['box'][2] for c in parts)
+        uy1 = max(c['box'][3] for c in parts)
+        mask = np.zeros((uy1 - uy0, ux1 - ux0), np.uint8)
+        for c in parts:
+            gm = c.get('_mask')
+            if gm is None:
+                continue
+            x0, y0, x1, y1 = c['box']
+            mh, mw = min(gm.shape[0], y1 - y0), min(gm.shape[1], x1 - x0)
+            if mh <= 0 or mw <= 0:
+                continue
+            ty, tx = y0 - uy0, x0 - ux0
+            mask[ty:ty + mh, tx:tx + mw] = np.maximum(
+                mask[ty:ty + mh, tx:tx + mw], gm[:mh, :mw])
+        added.append(dict(line=bar['line'], box=(int(ux0), int(uy0), int(ux1), int(uy1)),
+                          canvas=make_canvas(mask, policy=policy),
+                          _kind='divsign', _mask=mask))
+    if not added:
+        return cells
+    return [c for i, c in enumerate(cells) if i not in used] + added
+
+
+def _v22_reindex(cells):
+    """按行、x 排序并把行号压成连续编号（合成除法符号后行号可能跳号）。"""
+    cells = sorted(cells, key=lambda c: (c['line'], c['box'][0], c['box'][1]))
+    line_map = {old: i for i, old in enumerate(sorted(set(c['line'] for c in cells)))}
+    for c in cells:
+        c['line'] = line_map[c['line']]
+    return cells
+
+
+def _v22_small_image_segment(gray, policy=None, debug=False):
+    """0.22 小图增强：低分辨率整图先放大再切字，避免小数点被面积阈值/插值吞掉。
+
+    只在图像最长边 <= 400px 且按连通域估出的字高 < 128px 时触发。先在原图
+    估字高 H，放大 s=ceil(128/H) 倍（2~6 倍），用比 Otsu 更严格的阈值
+    (0.55×Otsu) 分离本来只隔 1~2 个灰像素的点与数字，再走正式分割。
+    返回的框会除回原图坐标，识别 canvas 仍保持放大后的细节。
+    """
+    wb = to_white_bg(gray)
+    ink0 = ink_mask(wb)
+    n, lab, st, _ = cv2.connectedComponentsWithStats((ink0 > 0).astype(np.uint8), 8)
+    hs = [int(st[i, cv2.CC_STAT_HEIGHT]) for i in range(1, n)
+          if st[i, cv2.CC_STAT_AREA] >= 4 and st[i, cv2.CC_STAT_HEIGHT] >= 3]
+    if not hs:
+        return None
+    H = float(np.percentile(hs, 90))
+    s = int(np.ceil(128.0 / max(H, 1.0)))
+    if s < 2:
+        return None
+    s = min(s, 6)
+    big = cv2.resize(wb, None, fx=s, fy=s, interpolation=cv2.INTER_CUBIC)
+    otsu, _ = cv2.threshold(big, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    thr = max(1, int(otsu * 0.55))
+    ink = cv2.threshold(big, thr, 255, cv2.THRESH_BINARY_INV)[1]
+    cells = _segment_v22(255 - ink, policy=policy, debug=debug)
+    if not cells:
+        return None
+    h0, w0 = gray.shape[:2]
+    for c in cells:
+        x0, y0, x1, y1 = c['box']
+        c['box'] = (int(max(0, min(w0, int(np.floor(x0 / s))))),
+                    int(max(0, min(h0, int(np.floor(y0 / s))))),
+                    int(max(0, min(w0, int(np.ceil(x1 / s))))),
+                    int(max(0, min(h0, int(np.ceil(y1 / s))))))
+    return cells
+
+
+def segment(gray: np.ndarray, policy=None, legacy=False, debug=False):
+    """把整张图（可含多行、多个字符）切成字符画布。
+
+    默认连通域组分字；小图先放大增强；legacy=True 走 0.2/0.11 旧投影分割。
+    返回 list of dict: {line, box:(x0,y0,x1,y1), canvas: 32x32 float32}
+    """
+    if legacy:
+        return _segment_legacy(gray, policy=policy, legacy=True)
+    if max(gray.shape[:2]) <= 400:
+        cells = _v22_small_image_segment(gray, policy=policy, debug=debug)
+        if cells is not None:
+            return cells
+    return _segment_v22(gray, policy=policy, debug=debug)

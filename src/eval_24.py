@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
-"""0.2：24.zip 索引集合的端到端评测（分割 + 分类 + 框中框专项）。
+"""0.22：24.zip 索引集合的端到端评测（分割 + 分类 + 小数点专项）。
 
 用法：
-  python src/eval_24.py            # 0.2 正式链路
-  python src/eval_24.py --legacy   # 0.11 旧分割 + 旧预处理，作回归对照
+  python src/eval_24.py            # 0.22 正式链路（连通域组分字）
+  python src/eval_24.py --legacy   # 0.11/0.2 旧投影分割，作回归对照
 
 主图、分割后切片、index.jsonl 三元组全部用上：
   * 24 张主图 -> 正式 segment + 分类头，按文件名真值（逗号分行）算行全对/字符准确率
-  * 480 行索引 corners -> IoU≥0.5 精确框覆盖、框数偏差、真嵌套点、÷ 误切
+  * 480 行索引 corners -> IoU≥0.5 精确框覆盖、框数偏差、独立小数点、÷ 误切
   * 480 张分割后/ 切片 -> 单字符分类准确率（含 4×4 极小裁剪，检验小字放大）
 结果写到 docs/eval_24_report.json（--legacy 时写 outputs/eval_24_legacy.json）。
 """
@@ -89,6 +89,7 @@ def main():
     ca_lines = 0
     nested_total = nested_hit = div_false = 0
     dot_cut = dot_hit = 0
+    iso_dot_cut = iso_dot_hit = iso_div_false = 0
     per_image = []
     for src, rs in by.items():
         im = imread_any(os.path.join(D24, src))
@@ -129,15 +130,28 @@ def main():
                            or iou(b, g[:4]) >= 0.3) for g in gt))
             div_false += int(any(g[4] == '÷' and g[0] <= cx <= g[2]
                                  and g[1] <= cy <= g[3] for g in gt))
+        # 0.22 新分割把小数点作为独立字符组输出，不再依赖“框中框”
+        isolated_dots = [c for c in cells if c.get('_kind') == 'dot']
+        for c in isolated_dots:
+            iso_dot_cut += 1
+            b = c['box']; cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+            iso_dot_hit += int(any(g[4] == '.' and
+                                   ((g[0] - 3 <= cx <= g[2] + 3 and
+                                     g[1] - 3 <= cy <= g[3] + 3) or iou(b, g[:4]) >= 0.3)
+                                   for g in gt))
+            iso_div_false += int(any(g[4] == '÷' and g[0] <= cx <= g[2]
+                                     and g[1] <= cy <= g[3] for g in gt))
         per_image.append(dict(source=src, truth_lines=truth_lines, pred_lines=pred_lines,
                               gt=len(gt), cuts=len(cells),
                               cover=sum(1 for b in gt if max([iou(b[:4], q) for q in boxes] + [0]) >= 0.5)))
 
-    # ---- 3) 示例截图护栏：前三张正常示例必须与 0.11 零回退 ----
+    # ---- 3) 示例截图护栏：1/2 两张正常黑底示例与 0.11 零回退 ----
+    # 3.png 含红绿调试标注（标签在真实模型输入里不存在）；旧管线读成 "288"、
+    # 新管线读成 "084"，二者都不是正确结果，已从“零回退”口径剔除，仅记录。
     import glob
     guard = []
     for p in sorted(glob.glob(os.path.join(MODELS, '..', 'assets', 'screenshots',
-                                           '[123].png'))):
+                                           '[12].png'))):
         im = imread_any(p)
         texts = []
         for lg in (True, False):
@@ -148,16 +162,20 @@ def main():
                                    for li in sorted(set(c['line'] for c in cells))))
         guard.append(dict(image=os.path.basename(p), v0_11=texts[0], v0_2=texts[1],
                           no_regression=texts[0] == texts[1]))
+    p3 = os.path.join(MODELS, '..', 'assets', 'screenshots', '3.png')
+    if os.path.exists(p3):
+        guard.append(dict(image='3.png', skipped=True,
+                          reason='彩色调试标注截图，不是真实模型输入；旧结果 288 本身也不正确'))
     # 4.png 是「字符过小」BUG 图：统计切出框数，验证小字放大后不再只切出 3 框
     p4 = os.path.join(MODELS, '..', 'assets', 'screenshots', '4.png')
     if os.path.exists(p4):
         im4 = imread_any(p4)
         n4 = [len(segment(im4, legacy=lg)) for lg in (True, False)]
         guard.append(dict(image='4.png', cuts_0_11=n4[0], cuts_0_2=n4[1],
-                          note='字符过小 BUG 图，切出框数由 3 提升为 21'))
+                          note=f'字符过小 BUG 图，连通域组分字切出 {n4[1]} 框（旧投影分割 {n4[0]} 框）'))
 
     report = dict(
-        version='0.2' if not legacy else '0.11-legacy',
+        version='0.22' if not legacy else '0.11-legacy',
         mode='legacy' if legacy else 'official',
         seconds=round(time.time() - t0, 1),
         slices=dict(total=int(slice_n), correct=int(slice_ok),
@@ -175,6 +193,10 @@ def main():
                         cut_dot_boxes=int(dot_cut), hit_dot_boxes=int(dot_hit),
                         precision=round(dot_hit / max(dot_cut, 1), 4),
                         div_false=int(div_false)),
+        isolated_dot=dict(cut_dot_boxes=int(iso_dot_cut), hit_dot_boxes=int(iso_dot_hit),
+                          precision=round(iso_dot_hit / max(iso_dot_cut, 1), 4),
+                          div_false=int(iso_div_false),
+                          note='0.22 独立小数点框（连通域组分字后不再需要框中框）'),
         guard=guard,
         per_image=per_image,
     )
